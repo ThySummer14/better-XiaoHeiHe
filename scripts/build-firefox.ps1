@@ -1,5 +1,6 @@
 param(
-    [switch]$PauseOnExit
+    [switch]$PauseOnExit,
+    [switch]$CleanPackage
 )
 
 $ErrorActionPreference = "Stop"
@@ -78,7 +79,7 @@ try {
     Write-BuildLog "Generating filename..."
     $ManifestContent = Get-Content (Join-Path $TempPackageDir "manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json
     $Version = $ManifestContent.version
-    $OutputFilename = "better-xiaoheihe-firefox-v${Version}.zip"
+    $OutputFilename = "better-xiaoheihe-firefox-v${Version}.xpi"
     Write-BuildLog "Output filename will be: $OutputFilename"
 
     # 5. Run web-ext lint if available, then continue packaging
@@ -105,10 +106,12 @@ try {
     Write-BuildLog ("Build failed: {0}" -f $_.Exception.Message)
     throw
 } finally {
-    # 7. Clean temporary directory if it exists
-    if (Test-Path $TempPackageDir) {
+    # 7. Keep the unpacked package by default so Firefox can load it as a temporary add-on from about:debugging.
+    if ($CleanPackage -and (Test-Path $TempPackageDir)) {
         Write-BuildLog "Cleaning up temporary directory..."
         Remove-Item -LiteralPath $TempPackageDir -Recurse -Force
+    } elseif (Test-Path $TempPackageDir) {
+        Write-BuildLog ("Temporary add-on directory kept for debugging: {0}" -f $TempPackageDir)
     }
 
     if ($PauseOnExit) {

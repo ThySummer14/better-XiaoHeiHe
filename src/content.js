@@ -1,5 +1,5 @@
 (function () {
-  const ENHANCED_PATH_PREFIXES = ["/app/bbs", "/app/topic/link", "/app/user/profile", "/app/search"];
+  const ENHANCED_PATH_PREFIXES = ["/app/bbs", "/app/topic/link", "/app/user/profile", "/app/user/favour", "/app/search"];
   const LINK_PATH_REGEXP = /^\/app\/bbs\/link\/(\d+)/;
   const RIGHT_CONTENT_SELECTOR = ".hb-layout__content--right";
   const STYLE_ID = "better-xiaoheihe-bbs-layout-style";
@@ -8,22 +8,28 @@
   const TOP_MENU_OPEN_CLASS = "better-xiaoheihe-top-menu--open";
   const TOP_MENU_TOGGLE_CLASS = "better-xiaoheihe-top-menu__toggle";
   const TOP_MENU_PANEL_CLASS = "better-xiaoheihe-top-menu__panel";
+  const FAVORITE_ENTRY_CLASS = "better-xiaoheihe-favorite-entry";
+  const SETTINGS_ENTRY_CLASS = "better-xiaoheihe-settings-entry";
+  const SETTINGS_PANEL_CLASS = "better-xiaoheihe-settings-panel";
   const HOT_SEARCH_SIDEBAR_CLASS = "better-xiaoheihe-hot-search-sidebar";
   const HOT_SEARCH_SIDEBAR_OPEN_CLASS = "better-xiaoheihe-hot-search-sidebar--open";
   const HOT_SEARCH_SIDEBAR_TOGGLE_CLASS = "better-xiaoheihe-hot-search-sidebar__toggle";
   const HOT_SEARCH_SIDEBAR_PANEL_CLASS = "better-xiaoheihe-hot-search-sidebar__panel";
   const HIDE_CY_COMMENTS_STORAGE_KEY = "better-xiaoheihe-hide-cy-comments";
+  const BLOCKED_KEYWORDS_STORAGE_KEY = "better-xiaoheihe-blocked-keywords";
   const ROW_CLASS = "better-xiaoheihe-feed-row";
   const PREVIEW_CLASS = "better-xiaoheihe-comment-preview";
   const IMAGE_VIEWER_CLASS = "better-xiaoheihe-image-viewer";
   const FEED_ITEM_SELECTOR = 'a.hb-cpt__bbs-list-content[href*="/app/bbs/link/"], a.hb-cpt__bbs-content[href*="/app/bbs/link/"]';
   const API_PATH = "/bbs/app/link/tree";
+  const SUB_COMMENT_API_PATH = "/bbs/app/comment/sub/comments";
   const COMMENT_SUPPORT_API_PATH = "/bbs/app/comment/support";
   const LINK_AWARD_API_PATH = "/bbs/app/profile/award/link";
   const EMOJI_API_PATH = "/bbs/app/api/emojis/list";
   const SEARCH_WELCOME_API_PATH = "/bbs/app/api/search/welcome_page/v2";
   const API_ORIGIN = "https://api.xiaoheihe.cn";
   const COMMENT_PAGE_LIMIT = 20;
+  const SUB_COMMENT_PAGE_LIMIT = 20;
   const CAPTURED_API_PARAM_KEYS = [
     "os_type",
     "app",
@@ -40,8 +46,10 @@
 
   const commentCache = new Map();
   const emojiCache = new Map();
+  const blockedKeywordHitKeys = new Set();
   const capturedApiParams = {};
   let hideCyComments = readHideCyCommentsState();
+  let blockedKeywords = readBlockedKeywordsState();
   let hotSearchPromise = null;
   let leftMenuOriginalPosition = null;
   let emojiPromise = null;
@@ -70,7 +78,8 @@
 
   function readHideCyCommentsState() {
     try {
-      return localStorage.getItem(HIDE_CY_COMMENTS_STORAGE_KEY) === "1";
+      const savedValue = localStorage.getItem(HIDE_CY_COMMENTS_STORAGE_KEY);
+      return savedValue === "1" || savedValue === "true";
     } catch {
       return false;
     }
@@ -87,10 +96,73 @@
   function syncHideCyCommentsState() {
     const savedState = readHideCyCommentsState();
     if (savedState === hideCyComments) {
+      syncCyToggleControls();
       return;
     }
 
     hideCyComments = savedState;
+    syncCyToggleControls();
+    renderAllPreviews();
+  }
+
+  function normalizeBlockedKeyword(keyword) {
+    return String(keyword || "").trim();
+  }
+
+  function normalizeBlockedKeywords(keywords) {
+    const seen = new Set();
+    return (Array.isArray(keywords) ? keywords : [])
+      .map((item) => {
+        const keyword = normalizeBlockedKeyword(typeof item === "string" ? item : item?.keyword);
+        const count = Math.max(0, Number.parseInt(typeof item === "object" && item ? item.count : 0, 10) || 0);
+        return { keyword, count };
+      })
+      .filter((item) => {
+        const key = item.keyword.toLowerCase();
+        if (!key || seen.has(key)) {
+          return false;
+        }
+        seen.add(key);
+        return true;
+      });
+  }
+
+  function serializeBlockedKeywordsState() {
+    return blockedKeywords.map((item) => ({
+      keyword: item.keyword,
+      count: Math.max(0, Number.parseInt(item.count, 10) || 0)
+    }));
+  }
+
+  function persistBlockedKeywordsState() {
+    try {
+      localStorage.setItem(BLOCKED_KEYWORDS_STORAGE_KEY, JSON.stringify(serializeBlockedKeywordsState()));
+    } catch {
+      // Keep the in-memory keywords for the current page if localStorage is unavailable.
+    }
+  }
+
+  function readBlockedKeywordsState() {
+    try {
+      return normalizeBlockedKeywords(JSON.parse(localStorage.getItem(BLOCKED_KEYWORDS_STORAGE_KEY) || "[]"));
+    } catch {
+      return [];
+    }
+  }
+
+  function writeBlockedKeywordsState(keywords) {
+    blockedKeywords = normalizeBlockedKeywords(keywords);
+    persistBlockedKeywordsState();
+  }
+
+  function syncBlockedKeywordsState() {
+    const savedKeywords = readBlockedKeywordsState();
+    if (JSON.stringify(savedKeywords) === JSON.stringify(blockedKeywords)) {
+      return;
+    }
+
+    blockedKeywords = savedKeywords;
+    renderSettingsPanel();
     renderAllPreviews();
   }
 
@@ -112,7 +184,9 @@
         width: 100% !important;
       }
 
-      .${HOME_LAYOUT_CLASS} .hb-website__container > .hb-layout-main__container--left {
+      .${HOME_LAYOUT_CLASS} .hb-website__container > .hb-layout-main__container--left,
+      .${HOME_LAYOUT_CLASS} .hb-layout__main > .hb-layout-main__container--left:has(.hb-websit__left-section),
+      .${HOME_LAYOUT_CLASS} .hb-page__app .hb-layout-main__container--left:has(.hb-websit__left-section) {
         display: none !important;
       }
 
@@ -143,6 +217,182 @@
 
       .${HOME_LAYOUT_CLASS} .${TOP_MENU_TOGGLE_CLASS}:hover {
         background: #eceff2;
+      }
+
+      .${FAVORITE_ENTRY_CLASS} {
+        box-sizing: border-box;
+        display: inline-flex;
+        min-width: 0;
+        height: 32px;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        margin-left: 8px;
+        padding: 0 10px;
+        border-radius: 6px;
+        color: #59636e;
+        font-size: 13px;
+        line-height: 32px;
+        text-decoration: none;
+        white-space: nowrap;
+      }
+
+      .${FAVORITE_ENTRY_CLASS}:hover {
+        background: #f3f4f5;
+        color: #14191e;
+      }
+
+      .${FAVORITE_ENTRY_CLASS} .better-xiaoheihe-favorite-entry__icon {
+        font-size: 16px;
+        line-height: 1;
+      }
+
+      .${SETTINGS_ENTRY_CLASS} {
+        box-sizing: border-box;
+        display: inline-flex;
+        width: 36px;
+        height: 36px;
+        align-items: center;
+        justify-content: center;
+        margin-left: 6px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: #14191e;
+        cursor: pointer;
+        font-size: 22px;
+        font-weight: 700;
+        line-height: 1;
+      }
+
+      .${SETTINGS_ENTRY_CLASS}:hover,
+      .${SETTINGS_ENTRY_CLASS}[aria-expanded="true"] {
+        background: #f3f4f5;
+        color: #000;
+      }
+
+      .${SETTINGS_ENTRY_CLASS} i {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: #000;
+        font-size: 22px;
+        font-style: normal;
+        font-weight: 800;
+        line-height: 1;
+      }
+
+      .${SETTINGS_PANEL_CLASS} {
+        box-sizing: border-box;
+        position: fixed;
+        z-index: 10000;
+        width: 280px;
+        padding: 12px;
+        border: 1px solid #eef0f2;
+        border-radius: 8px;
+        background: #fff;
+        box-shadow: 0 10px 30px rgba(20, 25, 30, 0.14);
+        color: #14191e;
+        font-size: 13px;
+      }
+
+      .${SETTINGS_PANEL_CLASS}[hidden] {
+        display: none !important;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__title {
+        margin-bottom: 10px;
+        color: #14191e;
+        font-weight: 600;
+        line-height: 18px;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__form {
+        display: flex;
+        gap: 8px;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__input {
+        box-sizing: border-box;
+        min-width: 0;
+        height: 32px;
+        flex: 1 1 auto;
+        padding: 0 10px;
+        border: 1px solid #dde2e7;
+        border-radius: 6px;
+        outline: none;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__input:focus {
+        border-color: #2775d1;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__add {
+        height: 32px;
+        flex: 0 0 auto;
+        padding: 0 10px;
+        border: 0;
+        border-radius: 6px;
+        background: #2775d1;
+        color: #fff;
+        cursor: pointer;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__list {
+        display: flex;
+        max-height: 190px;
+        overflow-y: auto;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 10px;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__keyword {
+        display: flex;
+        min-width: 0;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: #f7f8f9;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__keyword-text {
+        min-width: 0;
+        flex: 1 1 auto;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__keyword-actions {
+        display: inline-flex;
+        flex: 0 0 auto;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__keyword-count {
+        color: #8a9299;
+        font-size: 12px;
+        line-height: 18px;
+        white-space: nowrap;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__remove {
+        flex: 0 0 auto;
+        border: 0;
+        background: transparent;
+        color: #8a9299;
+        cursor: pointer;
+        font-size: 14px;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__empty {
+        margin-top: 10px;
+        color: #a8afb7;
+        line-height: 18px;
       }
 
       .${HOME_LAYOUT_CLASS} .${TOP_MENU_PANEL_CLASS} {
@@ -476,8 +726,9 @@
       }
 
       .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__filtered-count {
-        color: #a8afb7;
+        color: #8a9299;
         font-size: 12px;
+        line-height: 16px;
         white-space: nowrap;
       }
 
@@ -559,14 +810,37 @@
       }
 
       .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__item {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
+        min-width: 0;
+      }
+
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__text-row {
+        display: flex;
+        align-items: flex-start;
         gap: 8px;
-        align-items: start;
+        min-width: 0;
+      }
+
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__text-row .better-comment-preview__text {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__text-row .better-comment-preview__up {
+        flex: 0 0 auto;
+        margin-top: 4px;
+      }
+
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__user-header {
+        display: flex;
+        min-width: 0;
+        height: auto;
+        align-items: center;
+        justify-content: flex-start;
       }
 
       .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__user {
         display: inline-flex;
+        min-width: 0;
         max-width: 100%;
         align-items: center;
         color: inherit;
@@ -576,6 +850,7 @@
 
       .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__user-avatar {
         flex: 0 0 auto;
+        margin-right: 4px;
       }
 
       .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__body {
@@ -586,8 +861,10 @@
         display: block;
         max-width: 130px;
         overflow: hidden;
+        margin: 0;
         color: #14191e;
         font-weight: 600;
+        line-height: 18px;
         text-overflow: ellipsis;
         white-space: nowrap;
         vertical-align: top;
@@ -716,25 +993,54 @@
         top: 1px;
       }
 
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__reply-text-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__reply-text-row .better-comment-preview__reply-text {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__reply-text-row .better-comment-preview__up {
+        flex: 0 0 auto;
+        margin-top: 3px;
+        font-size: 12px;
+      }
+
       .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__reply-meta {
         margin-top: 3px;
         color: #a8afb7;
-      }
-
-      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__reply-footer {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
       }
 
       .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__reply-footer .better-comment-preview__reply-meta {
         min-width: 0;
       }
 
-      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__reply-footer .better-comment-preview__up {
-        flex: 0 0 auto;
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__reply-more {
+        display: inline-flex;
+        align-items: center;
+        margin: 7px 0 0 32px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: #2775d1;
+        cursor: pointer;
         font-size: 12px;
+        line-height: 18px;
+      }
+
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__reply-more:hover {
+        text-decoration: underline;
+      }
+
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__reply-more:disabled {
+        color: #a8afb7;
+        cursor: default;
+        text-decoration: none;
       }
 
       .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__loading-more,
@@ -1461,6 +1767,18 @@
     return `https://api.xiaoheihe.cn${API_PATH}?${params.toString().replace("&link_id=", "&h_src&link_id=")}`;
   }
 
+  function buildSubCommentApiUrl(rootCommentId, lastval) {
+    const params = new URLSearchParams({
+      ...getBaseApiParams(),
+      ...createSignedParams(SUB_COMMENT_API_PATH),
+      root_comment_id: rootCommentId,
+      lastval: lastval || rootCommentId,
+      limit: String(SUB_COMMENT_PAGE_LIMIT)
+    });
+
+    return `https://api.xiaoheihe.cn${SUB_COMMENT_API_PATH}?${params.toString()}`;
+  }
+
   function buildEmojiApiUrl() {
     const params = new URLSearchParams({
       ...getBaseApiParams(),
@@ -1696,15 +2014,62 @@
     return link?.create_at || link?.created_at || link?.publish_at || link?.time || "";
   }
 
+  function pickFirstNumber(...values) {
+    const value = values.find((item) => item !== undefined && item !== null && item !== "");
+    const number = Number(value);
+    return Number.isFinite(number) ? number : 0;
+  }
+
+  function getRootReplyCount(root, group) {
+    return pickFirstNumber(
+      root?.sub_comment_num,
+      root?.sub_comments_count,
+      root?.reply_num,
+      root?.reply_count,
+      root?.reply_cnt,
+      root?.child_num,
+      root?.child_comment_num,
+      group?.sub_comment_num,
+      group?.sub_comments_count,
+      group?.reply_num,
+      group?.reply_count,
+      group?.reply_cnt,
+      group?.child_num
+    );
+  }
+
   function normalizeCommentGroups(data) {
     const groups = Array.isArray(data?.result?.comments) ? data.result.comments : [];
     return groups.map((group) => {
       const list = Array.isArray(group.comment) ? group.comment : [];
+      const root = list[0];
+      const replies = list.slice(1, 2);
       return {
-        root: list[0],
-        replies: list.slice(1, 2)
+        root,
+        replies,
+        replyCount: getRootReplyCount(root, group),
+        repliesHasMore: root?.has_more === 1 || root?.has_more === true || getRootReplyCount(root, group) > replies.length,
+        repliesLoading: false,
+        repliesFailed: false
       };
     }).filter((group) => group.root);
+  }
+
+  function normalizeSubComments(data, rootCommentId) {
+    const result = data?.result || {};
+    const candidates = [
+      result.comments,
+      result.comment,
+      result.sub_comments,
+      result.subComments,
+      result.list,
+      result.items,
+      data?.comments
+    ];
+    const comments = candidates.find(Array.isArray) || [];
+    return comments
+      .flatMap((item) => Array.isArray(item?.comment) ? item.comment : [item])
+      .filter((comment) => comment && String(getCommentId(comment)) !== String(rootCommentId));
   }
 
   function normalizeUserLevel(level) {
@@ -1750,13 +2115,16 @@
     const tagName = profileId ? "a" : "div";
     const href = profileId ? ` href="/app/user/profile/${escapeHtml(profileId)}"` : "";
 
+    const owner = isOwner ? '<span class="better-comment-preview__owner">作者</span>' : "";
     return `
+      <div class="bbs-list-content__header better-comment-preview__user-header">
       <${tagName}${href} class="header__user better-comment-preview__user">
         ${renderUserAvatar(user)}
         <p class="list-content__username better-comment-preview__name">${escapeHtml(user.username || "匿名用户")}</p>
         ${renderUserLevel(user.level_info?.level)}
       </${tagName}>
-      ${isOwner ? '<span class="better-comment-preview__owner">作者</span>' : ""}
+        ${owner}
+      </div>
     `;
   }
 
@@ -1777,7 +2145,21 @@
   }
 
   function getCommentUpCount(comment) {
-    return Number(comment.up || comment.up_num || comment.support_num || 0);
+    return pickFirstNumber(
+      comment?.up,
+      comment?.up_num,
+      comment?.up_count,
+      comment?.upCount,
+      comment?.support_num,
+      comment?.support_count,
+      comment?.supportCount,
+      comment?.like_num,
+      comment?.like_count,
+      comment?.likeCount,
+      comment?.liked_num,
+      comment?.liked_count,
+      comment?.likedCount
+    );
   }
 
   function isCommentSupported(comment) {
@@ -1810,11 +2192,13 @@
       <div class="better-comment-preview__item">
         <div class="better-comment-preview__body">
           <div>${renderCommentUser(user, comment.is_link_owner === 1)}</div>
-          <div class="${getCommentContentClass(comment, "better-comment-preview__text")}">${renderCommentText(comment.text)}</div>
+          <div class="better-comment-preview__text-row">
+            <div class="${getCommentContentClass(comment, "better-comment-preview__text")}">${renderCommentText(comment.text)}</div>
+            ${renderCommentSupportButton(comment)}
+          </div>
           ${renderCommentImages(comment)}
           <div class="better-comment-preview__time">${renderCommentMeta(comment)}</div>
         </div>
-        ${renderCommentSupportButton(comment)}
       </div>
     `;
   }
@@ -1829,13 +2213,39 @@
           ${renderCommentUser(user, comment.is_link_owner === 1)}
           ${replyTo ? `<span class="better-comment-preview__reply-meta">${escapeHtml(replyTo)}</span>` : ""}
         </div>
-        <div class="${getCommentContentClass(comment, "better-comment-preview__reply-text")}">${renderCommentText(comment.text)}</div>
+        <div class="better-comment-preview__reply-text-row">
+          <div class="${getCommentContentClass(comment, "better-comment-preview__reply-text")}">${renderCommentText(comment.text)}</div>
+          ${renderCommentSupportButton(comment)}
+        </div>
         ${renderCommentImages(comment)}
         <div class="better-comment-preview__reply-footer">
           <div class="better-comment-preview__reply-meta">${renderCommentMeta(comment)}</div>
-          ${renderCommentSupportButton(comment)}
         </div>
       </div>
+    `;
+  }
+
+  function renderReplyMoreButton(group) {
+    const rootCommentId = getCommentId(group.root);
+    const loadedCount = group.replies?.length || 0;
+    const replyCount = Math.max(Number(group.replyCount) || 0, loadedCount);
+    const hasMore = group.repliesHasMore || replyCount > loadedCount;
+
+    if (!rootCommentId || (!hasMore && !group.repliesFailed && !group.repliesLoading)) {
+      return "";
+    }
+
+    let label = replyCount > 0 ? `全部 ${replyCount} 条回复` : "更多回复";
+    if (group.repliesLoading) {
+      label = "回复加载中";
+    } else if (group.repliesFailed) {
+      label = "回复加载失败，点击重试";
+    }
+
+    return `
+      <button class="better-comment-preview__reply-more" type="button" data-root-comment-id="${escapeHtml(rootCommentId)}"${group.repliesLoading ? " disabled" : ""}>
+        ${escapeHtml(label)}
+      </button>
     `;
   }
 
@@ -1844,6 +2254,7 @@
       <div class="better-comment-preview__group">
         ${renderRootComment(group.root)}
         ${group.replies.map(renderReplyComment).join("")}
+        ${renderReplyMoreButton(group)}
       </div>
     `;
   }
@@ -1852,33 +2263,87 @@
     return comment?.is_cy === 1 || comment?.is_cy === true || comment?.is_cy === "1";
   }
 
+  function getBlockedKeywordHitKey(keyword, comment) {
+    const commentKey = getCommentId(comment)
+      || `${comment?.userid || ""}:${comment?.create_at || ""}:${normalizeCommentText(comment?.text)}`;
+    return `${keyword.toLowerCase()}:${commentKey}`;
+  }
+
+  function recordBlockedKeywordHit(keywordItem, comment) {
+    const hitKey = getBlockedKeywordHitKey(keywordItem.keyword, comment);
+    if (blockedKeywordHitKeys.has(hitKey)) {
+      return;
+    }
+
+    blockedKeywordHitKeys.add(hitKey);
+    keywordItem.count = Math.max(0, Number.parseInt(keywordItem.count, 10) || 0) + 1;
+    persistBlockedKeywordsState();
+    renderSettingsPanel();
+  }
+
+  function isBlockedByKeyword(comment) {
+    if (!blockedKeywords.length) {
+      return false;
+    }
+
+    const text = normalizeCommentText(comment?.text).toLowerCase();
+    const matchedKeywords = blockedKeywords.filter((item) => text.includes(item.keyword.toLowerCase()));
+    matchedKeywords.forEach((item) => recordBlockedKeywordHit(item, comment));
+    return matchedKeywords.length > 0;
+  }
+
   function countCommentGroupItems(groups) {
     return groups.reduce((sum, group) => sum + 1 + (group.replies?.length || 0), 0);
   }
 
-  function getVisibleCommentGroups(commentGroups) {
-    if (!hideCyComments) {
-      return commentGroups;
-    }
+  function countCyCommentGroupItems(groups) {
+    return groups.reduce((sum, group) => {
+      const rootCount = isCyComment(group.root) ? 1 : 0;
+      const replyCount = (group.replies || []).filter(isCyComment).length;
+      return sum + rootCount + replyCount;
+    }, 0);
+  }
 
+  function shouldHideComment(comment) {
+    return (hideCyComments && isCyComment(comment)) || isBlockedByKeyword(comment);
+  }
+
+  function getVisibleCommentGroups(commentGroups) {
     return commentGroups
-      .filter((group) => !isCyComment(group.root))
-      .map((group) => ({
-        ...group,
-        replies: (group.replies || []).filter((reply) => !isCyComment(reply))
-      }));
+      .filter((group) => !shouldHideComment(group.root))
+      .map((group) => {
+        const replies = group.replies || [];
+        const visibleReplies = replies.filter((reply) => !shouldHideComment(reply));
+        const hiddenLoadedReplyCount = replies.length - visibleReplies.length;
+        const originalReplyCount = Math.max(Number(group.replyCount) || 0, replies.length);
+        const visibleReplyCount = Math.max(0, originalReplyCount - hiddenLoadedReplyCount);
+
+        return {
+          ...group,
+          replies: visibleReplies,
+          replyCount: visibleReplyCount,
+          repliesHasMore: Boolean(group.repliesHasMore && visibleReplyCount > visibleReplies.length)
+        };
+      });
   }
 
   function renderCyToggle(hiddenCount) {
     return `
       <div class="better-comment-preview__toolbar">
-        ${hideCyComments && hiddenCount ? `<span class="better-comment-preview__filtered-count">已屏蔽 ${escapeHtml(hiddenCount)} 条</span>` : ""}
         <button class="better-comment-preview__cy-toggle" type="button" aria-pressed="${hideCyComments ? "true" : "false"}" title="${hideCyComments ? "显示插眼评论" : "屏蔽插眼评论"}">
           <span class="better-comment-preview__cy-toggle-switch" aria-hidden="true"></span>
           <span>屏蔽CY</span>
         </button>
+        ${hiddenCount ? `<span class="better-comment-preview__filtered-count" title="屏蔽CY的数量">${escapeHtml(hiddenCount)}</span>` : ""}
       </div>
     `;
+  }
+
+  function syncCyToggleControls() {
+    document.querySelectorAll(".better-comment-preview__cy-toggle").forEach((toggle) => {
+      toggle.setAttribute("aria-pressed", hideCyComments ? "true" : "false");
+      toggle.setAttribute("title", hideCyComments ? "显示插眼评论" : "屏蔽插眼评论");
+    });
   }
 
   function renderCommentListFooter(state) {
@@ -1912,7 +2377,8 @@
     const count = state?.commentCount || preview.dataset.commentCount || "0";
     const allCommentGroups = state?.commentGroups || [];
     const commentGroups = getVisibleCommentGroups(allCommentGroups);
-    const hiddenCount = countCommentGroupItems(allCommentGroups) - countCommentGroupItems(commentGroups);
+    const totalHiddenCount = countCommentGroupItems(allCommentGroups) - countCommentGroupItems(commentGroups);
+    const cyHiddenCount = hideCyComments ? countCyCommentGroupItems(allCommentGroups) : 0;
     const failed = state?.failed;
 
     if (!state) {
@@ -1930,13 +2396,14 @@
     preview.innerHTML = `
       <div class="better-comment-preview__header">
         <span>评论 ${escapeHtml(count)}</span>
-        ${renderCyToggle(hiddenCount)}
+        ${renderCyToggle(cyHiddenCount)}
       </div>
       <div class="better-comment-preview__list">
-        ${renderCommentListContent(state, commentGroups, hiddenCount)}
+        ${renderCommentListContent(state, commentGroups, totalHiddenCount)}
       </div>
       <a class="better-comment-preview__open" href="/app/bbs/link/${escapeHtml(linkId)}">查看全部 ${escapeHtml(count)} 条评论 ›</a>
     `;
+    syncCyToggleControls();
     bindPreviewActions(preview);
     bindPreviewListScroll(preview);
     scheduleRowHeightSync(preview.closest(`.${ROW_CLASS}`));
@@ -1986,6 +2453,88 @@
     });
   }
 
+  function getLastReplyValue(group) {
+    const lastReply = group.replies?.at(-1);
+    return getCommentId(lastReply) || getCommentId(group.root);
+  }
+
+  function findCommentGroup(linkId, rootCommentId) {
+    const state = commentCache.get(linkId);
+    const group = state?.commentGroups?.find((item) => {
+      return String(getCommentId(item.root)) === String(rootCommentId);
+    });
+
+    return { state, group };
+  }
+
+  function mergeReplyComments(group, replies) {
+    const existingIds = new Set((group.replies || []).map((reply) => String(getCommentId(reply))));
+    const nextReplies = replies.filter((reply) => {
+      const replyId = String(getCommentId(reply));
+      if (!replyId || existingIds.has(replyId)) {
+        return false;
+      }
+      existingIds.add(replyId);
+      return true;
+    });
+
+    group.replies = (group.replies || []).concat(nextReplies);
+    group.replyCount = Math.max(Number(group.replyCount) || 0, group.replies.length);
+    group.repliesHasMore = nextReplies.length > 0
+      && (nextReplies.length >= SUB_COMMENT_PAGE_LIMIT || group.replies.length < group.replyCount);
+  }
+
+  function loadMoreReplyComments(preview, rootCommentId) {
+    const linkId = preview.dataset.linkId;
+    const { state, group } = findCommentGroup(linkId, rootCommentId);
+    if (!linkId || !state || !group || group.repliesLoading) {
+      return;
+    }
+
+    group.repliesLoading = true;
+    group.repliesFailed = false;
+    commentCache.set(linkId, state);
+    renderLinkedPreviews(linkId);
+
+    Promise.all([
+      loadEmojis(),
+      fetch(buildSubCommentApiUrl(rootCommentId, getLastReplyValue(group)), {
+        credentials: "include",
+        headers: {
+          accept: "*/*"
+        }
+      }).then((response) => response.json())
+    ]).then(([, data]) => {
+      const { state: nextState, group: nextGroup } = findCommentGroup(linkId, rootCommentId);
+      if (!nextState || !nextGroup) {
+        return;
+      }
+
+      nextGroup.repliesLoading = false;
+      if (data?.status !== "ok") {
+        nextGroup.repliesFailed = true;
+        commentCache.set(linkId, nextState);
+        renderLinkedPreviews(linkId);
+        return;
+      }
+
+      mergeReplyComments(nextGroup, normalizeSubComments(data, rootCommentId));
+      nextGroup.repliesFailed = false;
+      commentCache.set(linkId, nextState);
+      renderLinkedPreviews(linkId);
+    }).catch(() => {
+      const { state: nextState, group: nextGroup } = findCommentGroup(linkId, rootCommentId);
+      if (!nextState || !nextGroup) {
+        return;
+      }
+
+      nextGroup.repliesLoading = false;
+      nextGroup.repliesFailed = true;
+      commentCache.set(linkId, nextState);
+      renderLinkedPreviews(linkId);
+    });
+  }
+
   function renderLinkedPreviews(linkId) {
     const state = commentCache.get(linkId);
     document.querySelectorAll(`.${PREVIEW_CLASS}`).forEach((node) => {
@@ -2001,6 +2550,7 @@
         nextList.scrollTop = scrollTop;
       }
     });
+    syncCyToggleControls();
   }
 
   function renderAllPreviews() {
@@ -2019,11 +2569,13 @@
         nextList.scrollTop = scrollTop;
       }
     });
+    syncCyToggleControls();
   }
 
   function setHideCyComments(isHidden) {
     hideCyComments = isHidden;
     writeHideCyCommentsState(isHidden);
+    syncCyToggleControls();
     renderAllPreviews();
   }
 
@@ -2053,6 +2605,18 @@
     if (changedLinkId) {
       renderLinkedPreviews(changedLinkId);
     }
+
+    return Boolean(changedLinkId);
+  }
+
+  function updateSupportButton(button, count, supported) {
+    const countElement = button.querySelector("span");
+    if (countElement) {
+      countElement.textContent = String(count);
+    }
+    button.classList.toggle("better-comment-preview__up--active", supported);
+    button.disabled = false;
+    delete button.dataset.loading;
   }
 
   function supportComment(commentId, button) {
@@ -2081,13 +2645,17 @@
         return;
       }
 
-      updateCachedComment(commentId, (comment) => {
+      const changed = updateCachedComment(commentId, (comment) => {
         if (!isCommentSupported(comment)) {
           comment.up = getCommentUpCount(comment) + 1;
         }
         comment.is_support = 1;
         comment.better_supported = true;
       });
+
+      if (!changed) {
+        updateSupportButton(button, getCommentUpCount({ up: button.querySelector("span")?.textContent }) + 1, true);
+      }
     }).catch(() => {
       delete button.dataset.loading;
       button.disabled = false;
@@ -2308,6 +2876,14 @@
         event.preventDefault();
         event.stopPropagation();
         setHideCyComments(!hideCyComments);
+        return;
+      }
+
+      const replyMoreButton = event.target.closest(".better-comment-preview__reply-more");
+      if (replyMoreButton && preview.contains(replyMoreButton)) {
+        event.preventDefault();
+        event.stopPropagation();
+        loadMoreReplyComments(preview, replyMoreButton.dataset.rootCommentId);
         return;
       }
 
@@ -2613,7 +3189,15 @@
         return;
       }
 
+      if (event.target instanceof Element && (
+        event.target.closest(`.${SETTINGS_ENTRY_CLASS}`)
+        || event.target.closest(`.${SETTINGS_PANEL_CLASS}`)
+      )) {
+        return;
+      }
+
       closeTopMenus();
+      closeSettingsPanel();
     });
   }
 
@@ -2656,8 +3240,13 @@
     });
   }
 
+  function findLeftMenu() {
+    const menus = Array.from(document.querySelectorAll(".hb-websit__left-section"));
+    return menus.find((menu) => !menu.closest(`.${TOP_MENU_CLASS}`)) || menus[0] || null;
+  }
+
   function moveLeftMenuToTop() {
-    const leftMenu = document.querySelector(".hb-websit__left-section");
+    const leftMenu = findLeftMenu();
     const mountPoint = getTopMenuMountPoint();
 
     if (!leftMenu || !mountPoint) {
@@ -2701,28 +3290,205 @@
     removeDuplicateTopMenus(null);
   }
 
+  function removeFavoriteEntry() {
+    document.querySelectorAll(`.${FAVORITE_ENTRY_CLASS}`).forEach((entry) => {
+      entry.remove();
+    });
+  }
+
+  function removeSettingsEntry() {
+    document.querySelectorAll(`.${SETTINGS_ENTRY_CLASS}`).forEach((entry) => {
+      entry.remove();
+    });
+    document.querySelector(`.${SETTINGS_PANEL_CLASS}`)?.remove();
+  }
+
+  function addBlockedKeyword(keyword) {
+    const normalized = normalizeBlockedKeyword(keyword);
+    if (!normalized) {
+      return;
+    }
+
+    writeBlockedKeywordsState([...blockedKeywords, { keyword: normalized, count: 0 }]);
+    renderSettingsPanel();
+    renderAllPreviews();
+  }
+
+  function removeBlockedKeyword(keyword) {
+    const normalized = normalizeBlockedKeyword(keyword).toLowerCase();
+    writeBlockedKeywordsState(blockedKeywords.filter((item) => item.keyword.toLowerCase() !== normalized));
+    renderSettingsPanel();
+    renderAllPreviews();
+  }
+
+  function positionSettingsPanel(panel, button) {
+    const rect = button.getBoundingClientRect();
+    const margin = 8;
+    const left = Math.min(window.innerWidth - panel.offsetWidth - margin, Math.max(margin, rect.right - panel.offsetWidth));
+    panel.style.left = `${left}px`;
+    panel.style.top = `${rect.bottom + margin}px`;
+  }
+
+  function renderSettingsPanel() {
+    const panel = document.querySelector(`.${SETTINGS_PANEL_CLASS}`);
+    if (!panel) {
+      return;
+    }
+
+    const listHtml = blockedKeywords.length
+      ? `<div class="better-settings__list">
+          ${blockedKeywords.map((item) => `
+            <div class="better-settings__keyword">
+              <span class="better-settings__keyword-text" title="${escapeHtml(item.keyword)}">${escapeHtml(item.keyword)}</span>
+              <span class="better-settings__keyword-actions">
+                <span class="better-settings__keyword-count" title="屏蔽生效次数">${escapeHtml(item.count)} 次</span>
+                <button class="better-settings__remove" type="button" data-keyword="${escapeHtml(item.keyword)}" aria-label="删除关键词 ${escapeHtml(item.keyword)}">×</button>
+              </span>
+            </div>
+          `).join("")}
+        </div>`
+      : '<div class="better-settings__empty">暂无屏蔽关键词</div>';
+
+    panel.innerHTML = `
+      <div class="better-settings__title">屏蔽关键词</div>
+      <form class="better-settings__form">
+        <input class="better-settings__input" type="text" placeholder="输入关键词">
+        <button class="better-settings__add" type="submit">添加</button>
+      </form>
+      ${listHtml}
+    `;
+  }
+
+  function ensureSettingsPanel() {
+    let panel = document.querySelector(`.${SETTINGS_PANEL_CLASS}`);
+    if (panel) {
+      return panel;
+    }
+
+    panel = document.createElement("div");
+    panel.className = SETTINGS_PANEL_CLASS;
+    panel.hidden = true;
+    panel.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!(event.target instanceof Element)) {
+        return;
+      }
+
+      const removeButton = event.target.closest(".better-settings__remove");
+      if (removeButton && panel.contains(removeButton)) {
+        removeBlockedKeyword(removeButton.dataset.keyword);
+      }
+    });
+    panel.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const input = panel.querySelector(".better-settings__input");
+      if (!input) {
+        return;
+      }
+
+      addBlockedKeyword(input.value);
+      input.value = "";
+      input.focus();
+    });
+    document.body.appendChild(panel);
+    renderSettingsPanel();
+    return panel;
+  }
+
+  function closeSettingsPanel() {
+    const panel = document.querySelector(`.${SETTINGS_PANEL_CLASS}`);
+    const button = document.querySelector(`.${SETTINGS_ENTRY_CLASS}`);
+    if (panel) {
+      panel.hidden = true;
+    }
+    button?.setAttribute("aria-expanded", "false");
+  }
+
+  function toggleSettingsPanel(button) {
+    const panel = ensureSettingsPanel();
+    const isOpening = panel.hidden;
+    panel.hidden = !isOpening;
+    button.setAttribute("aria-expanded", String(isOpening));
+    if (isOpening) {
+      renderSettingsPanel();
+      positionSettingsPanel(panel, button);
+      panel.querySelector(".better-settings__input")?.focus();
+    }
+  }
+
+  function ensureFavoriteEntry() {
+    const messageButton = document.querySelector(".hb-view-header .message-center__btn");
+    if (!messageButton) {
+      removeFavoriteEntry();
+      return;
+    }
+
+    let entry = document.querySelector(`.${FAVORITE_ENTRY_CLASS}`);
+    if (!entry) {
+      entry = document.createElement("a");
+      entry.className = FAVORITE_ENTRY_CLASS;
+      entry.innerHTML = '<i class="hb-icon heybox-bbs_favorite_filled_24x24 better-xiaoheihe-favorite-entry__icon" aria-hidden="true">★</i><span>收藏</span>';
+      entry.title = "查看收藏";
+      entry.setAttribute("aria-label", "查看收藏");
+    }
+
+    entry.href = "/app/user/favour/content";
+    if (entry.previousElementSibling !== messageButton) {
+      messageButton.insertAdjacentElement("afterend", entry);
+    }
+  }
+
+  function ensureSettingsEntry() {
+    const favoriteEntry = document.querySelector(`.${FAVORITE_ENTRY_CLASS}`);
+    const messageButton = document.querySelector(".hb-view-header .message-center__btn");
+    const anchor = favoriteEntry || messageButton;
+    if (!anchor) {
+      removeSettingsEntry();
+      return;
+    }
+
+    let entry = document.querySelector(`.${SETTINGS_ENTRY_CLASS}`);
+    if (!entry) {
+      entry = document.createElement("button");
+      entry.className = SETTINGS_ENTRY_CLASS;
+      entry.type = "button";
+      entry.title = "设置";
+      entry.setAttribute("aria-label", "设置");
+      entry.setAttribute("aria-expanded", "false");
+      entry.innerHTML = '<i class="hb-icon heybox-common_setting_line_24x24" aria-hidden="true">⚙</i>';
+      entry.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleSettingsPanel(entry);
+      });
+    }
+
+    if (entry.previousElementSibling !== anchor) {
+      anchor.insertAdjacentElement("afterend", entry);
+    }
+  }
+
   function handlePage() {
     if (!isEnhancedPage()) {
       document.documentElement.classList.remove(HOME_LAYOUT_CLASS);
       restoreLeftMenu();
       removeHotSearchSidebar();
+      removeFavoriteEntry();
+      removeSettingsEntry();
       return;
     }
 
     injectLayoutStyle();
-
-    if (isLinkPage()) {
-      document.documentElement.classList.remove(HOME_LAYOUT_CLASS);
-      restoreLeftMenu();
-      removeHotSearchSidebar();
-      return;
-    }
+    ensureFavoriteEntry();
+    ensureSettingsEntry();
 
     document.documentElement.classList.add(HOME_LAYOUT_CLASS);
     moveLeftMenuToTop();
     moveSearchHotListToLeftSidebar();
     removeRightContent();
-    enhanceFeed();
+    if (!isLinkPage()) {
+      enhanceFeed();
+    }
   }
 
   function scheduleHandlePage() {
@@ -2764,13 +3530,14 @@
     };
   }
 
-  function installHideCyCommentsStateSync() {
+  function installLocalSettingsStateSync() {
     window.addEventListener("storage", (event) => {
-      if (event.key !== HIDE_CY_COMMENTS_STORAGE_KEY) {
-        return;
+      if (event.key === HIDE_CY_COMMENTS_STORAGE_KEY) {
+        syncHideCyCommentsState();
       }
-
-      syncHideCyCommentsState();
+      if (event.key === BLOCKED_KEYWORDS_STORAGE_KEY) {
+        syncBlockedKeywordsState();
+      }
     });
   }
 
@@ -2778,7 +3545,7 @@
     installApiParamCapture();
     captureExistingApiEntries();
     bindFeedAwardCapture();
-    installHideCyCommentsStateSync();
+    installLocalSettingsStateSync();
     scheduleHandlePage();
     observePage();
     installRouteHooks();
