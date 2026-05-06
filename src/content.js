@@ -102,7 +102,7 @@
 
     hideCyComments = savedState;
     syncCyToggleControls();
-    renderAllPreviews();
+    refreshAllCommentFilters();
   }
 
   function normalizeBlockedKeyword(keyword) {
@@ -163,7 +163,7 @@
 
     blockedKeywords = savedKeywords;
     renderSettingsPanel();
-    renderAllPreviews();
+    refreshAllCommentFilters();
   }
 
   function injectLayoutStyle() {
@@ -620,7 +620,7 @@
         font-size: 12px;
         line-height: 17px;
         -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
+
       }
 
       .${HOME_LAYOUT_CLASS} .${ROW_CLASS} {
@@ -719,20 +719,23 @@
         font-size: 13px;
       }
 
-      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__toolbar {
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__toolbar,
+      .${HOME_LAYOUT_CLASS} .link-comment .better-comment-preview__toolbar {
         display: inline-flex;
         align-items: center;
         gap: 8px;
       }
 
-      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__filtered-count {
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__filtered-count,
+      .${HOME_LAYOUT_CLASS} .link-comment .better-comment-preview__filtered-count {
         color: #8a9299;
         font-size: 12px;
         line-height: 16px;
         white-space: nowrap;
       }
 
-      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__cy-toggle {
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__cy-toggle,
+      .${HOME_LAYOUT_CLASS} .link-comment .better-comment-preview__cy-toggle {
         display: inline-flex;
         align-items: center;
         gap: 6px;
@@ -745,7 +748,8 @@
         white-space: nowrap;
       }
 
-      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__cy-toggle-switch {
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__cy-toggle-switch,
+      .${HOME_LAYOUT_CLASS} .link-comment .better-comment-preview__cy-toggle-switch {
         position: relative;
         width: 28px;
         height: 16px;
@@ -755,7 +759,8 @@
         transition: background 0.16s ease;
       }
 
-      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__cy-toggle-switch::after {
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__cy-toggle-switch::after,
+      .${HOME_LAYOUT_CLASS} .link-comment .better-comment-preview__cy-toggle-switch::after {
         content: "";
         position: absolute;
         top: 2px;
@@ -768,15 +773,18 @@
         transition: transform 0.16s ease;
       }
 
-      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__cy-toggle[aria-pressed="true"] {
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__cy-toggle[aria-pressed="true"],
+      .${HOME_LAYOUT_CLASS} .link-comment .better-comment-preview__cy-toggle[aria-pressed="true"] {
         color: #2775d1;
       }
 
-      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__cy-toggle[aria-pressed="true"] .better-comment-preview__cy-toggle-switch {
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__cy-toggle[aria-pressed="true"] .better-comment-preview__cy-toggle-switch,
+      .${HOME_LAYOUT_CLASS} .link-comment .better-comment-preview__cy-toggle[aria-pressed="true"] .better-comment-preview__cy-toggle-switch {
         background: #2775d1;
       }
 
-      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__cy-toggle[aria-pressed="true"] .better-comment-preview__cy-toggle-switch::after {
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__cy-toggle[aria-pressed="true"] .better-comment-preview__cy-toggle-switch::after,
+      .${HOME_LAYOUT_CLASS} .link-comment .better-comment-preview__cy-toggle[aria-pressed="true"] .better-comment-preview__cy-toggle-switch::after {
         transform: translateX(12px);
       }
 
@@ -828,6 +836,38 @@
       .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__text-row .better-comment-preview__up {
         flex: 0 0 auto;
         margin-top: 4px;
+      }
+
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__text-wrapper {
+        position: relative;
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__expand-button {
+        position: absolute;
+        bottom: 0;
+        right: 0;
+        display: none;
+        padding: 0 2px 0 8px;
+        border: 0;
+        background: linear-gradient(to right, rgba(255, 255, 255, 0), #fff 25%, #fff);
+        color: #2775d1;
+        cursor: pointer;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__expand-button.is-expanded {
+        position: static;
+        display: block;
+        margin-top: 4px;
+        padding: 0;
+        background: transparent;
+      }
+
+      .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__expand-button:hover {
+        text-decoration: underline;
       }
 
       .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} .better-comment-preview__user-header {
@@ -896,7 +936,7 @@
         color: #333a42;
         line-height: 1.45;
         -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
+        -webkit-line-clamp: 3;
         word-break: break-word;
       }
 
@@ -985,7 +1025,7 @@
         margin-top: 3px;
         position: relative;
         -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
+        -webkit-line-clamp: 3;
         word-break: break-word;
       }
 
@@ -2193,7 +2233,10 @@
         <div class="better-comment-preview__body">
           <div>${renderCommentUser(user, comment.is_link_owner === 1)}</div>
           <div class="better-comment-preview__text-row">
-            <div class="${getCommentContentClass(comment, "better-comment-preview__text")}">${renderCommentText(comment.text)}</div>
+            <div class="better-comment-preview__text-wrapper">
+              <div class="${getCommentContentClass(comment, "better-comment-preview__text")}" data-expanded="false">${renderCommentText(comment.text)}</div>
+              <button class="better-comment-preview__expand-button" style="display: none;">展开</button>
+            </div>
             ${renderCommentSupportButton(comment)}
           </div>
           ${renderCommentImages(comment)}
@@ -2214,7 +2257,10 @@
           ${replyTo ? `<span class="better-comment-preview__reply-meta">${escapeHtml(replyTo)}</span>` : ""}
         </div>
         <div class="better-comment-preview__reply-text-row">
-          <div class="${getCommentContentClass(comment, "better-comment-preview__reply-text")}">${renderCommentText(comment.text)}</div>
+          <div class="better-comment-preview__text-wrapper">
+            <div class="${getCommentContentClass(comment, "better-comment-preview__reply-text")}" data-expanded="false">${renderCommentText(comment.text)}</div>
+            <button class="better-comment-preview__expand-button" style="display: none;">展开</button>
+          </div>
           ${renderCommentSupportButton(comment)}
         </div>
         ${renderCommentImages(comment)}
@@ -2403,6 +2449,7 @@
       </div>
       <a class="better-comment-preview__open" href="/app/bbs/link/${escapeHtml(linkId)}">查看全部 ${escapeHtml(count)} 条评论 ›</a>
     `;
+    preview.querySelectorAll(".better-comment-preview__text, .better-comment-preview__reply-text").forEach(updateExpandButton);
     syncCyToggleControls();
     bindPreviewActions(preview);
     bindPreviewListScroll(preview);
@@ -2576,7 +2623,7 @@
     hideCyComments = isHidden;
     writeHideCyCommentsState(isHidden);
     syncCyToggleControls();
-    renderAllPreviews();
+    refreshAllCommentFilters();
   }
 
   function updateCachedComment(commentId, updater) {
@@ -2844,6 +2891,31 @@
     documentOverflowBeforeImageViewer = "";
   }
 
+  function updateExpandButton(textElement) {
+    const expandButton = textElement.nextElementSibling;
+    if (textElement.scrollHeight > textElement.clientHeight) {
+      expandButton.style.display = "block";
+    }
+  }
+
+  function toggleCommentExpansion(textElement) {
+    const isExpanded = textElement.dataset.expanded === "true";
+    const expandButton = textElement.nextElementSibling;
+    if (isExpanded) {
+      // collapse
+      textElement.dataset.expanded = "false";
+      textElement.style.webkitLineClamp = "3";
+      expandButton.textContent = "展开";
+      expandButton.classList.remove("is-expanded");
+    } else {
+      // expand
+      textElement.dataset.expanded = "true";
+      textElement.style.webkitLineClamp = "none";
+      expandButton.textContent = "收起";
+      expandButton.classList.add("is-expanded");
+    }
+  }
+
   function openCommentImageViewer(imageLink) {
     const imageGroup = imageLink.closest(".better-comment-preview__images");
     const links = Array.from(imageGroup?.querySelectorAll(".better-comment-preview__image-link") || [imageLink]);
@@ -2884,6 +2956,14 @@
         event.preventDefault();
         event.stopPropagation();
         loadMoreReplyComments(preview, replyMoreButton.dataset.rootCommentId);
+        return;
+      }
+
+      const expandButton = event.target.closest(".better-comment-preview__expand-button");
+      if (expandButton && preview.contains(expandButton)) {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleCommentExpansion(expandButton.previousElementSibling);
         return;
       }
 
@@ -3311,14 +3391,14 @@
 
     writeBlockedKeywordsState([...blockedKeywords, { keyword: normalized, count: 0 }]);
     renderSettingsPanel();
-    renderAllPreviews();
+    refreshAllCommentFilters();
   }
 
   function removeBlockedKeyword(keyword) {
     const normalized = normalizeBlockedKeyword(keyword).toLowerCase();
     writeBlockedKeywordsState(blockedKeywords.filter((item) => item.keyword.toLowerCase() !== normalized));
     renderSettingsPanel();
-    renderAllPreviews();
+    refreshAllCommentFilters();
   }
 
   function positionSettingsPanel(panel, button) {
@@ -3468,6 +3548,128 @@
     }
   }
 
+  }
+
+
+  function filterLinkPageComments() {
+    if (!isLinkPage()) {
+      return 0;
+    }
+
+    let hiddenCount = 0;
+
+    // Iterate over all top-level comment containers
+    document.querySelectorAll('.link-comment__list .link-comment__comment-item').forEach(topLevelItem => {
+      // Reset display style for the top-level item and all its replies before re-evaluating
+      topLevelItem.style.display = '';
+      topLevelItem.querySelectorAll('.comment-children-item').forEach(reply => {
+        reply.style.display = '';
+      });
+
+      // Check the top-level comment itself
+      const topLevelUsernameEl = topLevelItem.querySelector('.info-box__username');
+      const topLevelContentEl = topLevelItem.querySelector('.comment-item__content');
+      const topLevelUsername = topLevelUsernameEl?.textContent?.trim() || '';
+      const topLevelContentText = topLevelContentEl?.textContent?.trim() || '';
+      
+      // A comment is considered "CY" if its content has the 'cy' class or the username contains 'cy'
+      const isTopLevelCy = topLevelContentEl?.classList.contains('cy') || topLevelUsername.toLowerCase().includes('cy');
+      const isTopLevelBlocked = isBlockedByKeyword({ text: topLevelContentText, user: { username: topLevelUsername } });
+
+      if ((hideCyComments && isTopLevelCy) || isTopLevelBlocked) {
+        topLevelItem.style.display = 'none';
+        hiddenCount++; // Count the hidden top-level comment
+      } else {
+        // If top-level is not hidden, check its replies individually
+        topLevelItem.querySelectorAll('.comment-children-item').forEach(replyItem => {
+          const replyUsernameEl = replyItem.querySelector('.children-item__comment-creator');
+          const replyContentEl = replyItem.querySelector('.children-item__comment-content');
+          const replyUsername = replyUsernameEl?.textContent?.trim() || '';
+          const replyContentText = replyContentEl?.textContent?.trim() || '';
+
+          const isReplyCy = replyContentEl?.classList.contains('cy') || replyUsername.toLowerCase().includes('cy');
+          const isReplyBlocked = isBlockedByKeyword({ text: replyContentText, user: { username: replyUsername } });
+
+          if ((hideCyComments && isReplyCy) || isReplyBlocked) {
+            replyItem.style.display = 'none';
+            hiddenCount++; // Count each hidden reply
+          }
+        });
+      }
+    });
+
+    return hiddenCount;
+  }
+
+  function updateLinkPageFilterControls() {
+    if (!isLinkPage()) {
+      return;
+    }
+
+    const toggleButton = document.querySelector('.link-comment .better-comment-preview__cy-toggle');
+    if (!toggleButton) {
+      return;
+    }
+
+    toggleButton.setAttribute('aria-pressed', hideCyComments ? 'true' : 'false');
+    toggleButton.setAttribute('title', hideCyComments ? '显示插眼及屏蔽评论' : '隐藏插眼及屏蔽评论');
+
+    const hiddenCount = filterLinkPageComments();
+
+    const countSpan = document.querySelector('.link-comment .better-comment-preview__filtered-count');
+    if (countSpan) {
+      countSpan.textContent = hiddenCount > 0 ? `${hiddenCount}` : '';
+      countSpan.title = `已屏蔽 ${hiddenCount} 条评论`;
+    }
+  }
+
+  function addFilterToBbsLink() {
+    if (!isLinkPage()) {
+      return;
+    }
+
+    const mountPoint = document.querySelector('.link-comment .hb-cpt__pagination-inner');
+    if (!mountPoint) {
+      return;
+    }
+
+    if (!mountPoint.querySelector('.better-comment-preview__toolbar')) {
+      const toolbar = document.createElement('div');
+      toolbar.className = 'better-comment-preview__toolbar';
+      toolbar.style.cssText = 'margin-left: 24px;'; // Position next to the tabs
+
+      const toggleButton = document.createElement('button');
+      toggleButton.className = 'better-comment-preview__cy-toggle';
+      toggleButton.type = 'button';
+
+      const switchSpan = document.createElement('span');
+      switchSpan.className = 'better-comment-preview__cy-toggle-switch';
+      switchSpan.setAttribute('aria-hidden', 'true');
+
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = '屏蔽CY';
+
+      const countSpan = document.createElement('span');
+      countSpan.className = 'better-comment-preview__filtered-count';
+
+      toggleButton.append(switchSpan, labelSpan);
+      toolbar.append(toggleButton, countSpan);
+
+      toggleButton.addEventListener('click', () => {
+        setHideCyComments(!hideCyComments);
+      });
+
+      mountPoint.append(toolbar);
+    }
+
+    updateLinkPageFilterControls();
+  }
+
+  function refreshAllCommentFilters() {
+    renderAllPreviews();
+    updateLinkPageFilterControls();
+  }
+
   function handlePage() {
     if (!isEnhancedPage()) {
       document.documentElement.classList.remove(HOME_LAYOUT_CLASS);
@@ -3486,9 +3688,12 @@
     moveLeftMenuToTop();
     moveSearchHotListToLeftSidebar();
     removeRightContent();
-    if (!isLinkPage()) {
+    if (isLinkPage()) {
+      addFilterToBbsLink();
+    } else {
       enhanceFeed();
     }
+
   }
 
   function scheduleHandlePage() {
