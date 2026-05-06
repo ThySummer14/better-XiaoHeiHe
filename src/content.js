@@ -3548,9 +3548,6 @@
     }
   }
 
-  }
-
-
   function filterLinkPageComments() {
     if (!isLinkPage()) {
       return 0;
