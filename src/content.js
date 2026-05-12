@@ -4,6 +4,7 @@
   const RIGHT_CONTENT_SELECTOR = ".hb-layout__content--right";
   const STYLE_ID = "better-xiaoheihe-bbs-layout-style";
   const HOME_LAYOUT_CLASS = "better-xiaoheihe-home-layout";
+  const LINK_DETAIL_LAYOUT_CLASS = "better-xiaoheihe-link-detail-layout";
   const TOP_MENU_CLASS = "better-xiaoheihe-top-menu";
   const TOP_MENU_OPEN_CLASS = "better-xiaoheihe-top-menu--open";
   const TOP_MENU_TOGGLE_CLASS = "better-xiaoheihe-top-menu__toggle";
@@ -11,12 +12,25 @@
   const FAVORITE_ENTRY_CLASS = "better-xiaoheihe-favorite-entry";
   const SETTINGS_ENTRY_CLASS = "better-xiaoheihe-settings-entry";
   const SETTINGS_PANEL_CLASS = "better-xiaoheihe-settings-panel";
+  const TOPIC_BLOCK_MENU_CLASS = "better-xiaoheihe-topic-block-menu";
   const HOT_SEARCH_SIDEBAR_CLASS = "better-xiaoheihe-hot-search-sidebar";
   const HOT_SEARCH_SIDEBAR_OPEN_CLASS = "better-xiaoheihe-hot-search-sidebar--open";
   const HOT_SEARCH_SIDEBAR_TOGGLE_CLASS = "better-xiaoheihe-hot-search-sidebar__toggle";
   const HOT_SEARCH_SIDEBAR_PANEL_CLASS = "better-xiaoheihe-hot-search-sidebar__panel";
   const HIDE_CY_COMMENTS_STORAGE_KEY = "better-xiaoheihe-hide-cy-comments";
   const BLOCKED_KEYWORDS_STORAGE_KEY = "better-xiaoheihe-blocked-keywords";
+  const LEVEL_FILTERS_STORAGE_KEY = "better-xiaoheihe-level-filters";
+  const DEFAULT_USER_LEVEL = 6;
+  const LEVEL_FILTER_MIN = 7;
+  const LEVEL_FILTER_MAX = 18;
+  const BLOCKED_KEYWORD_SCOPES = {
+    COMMENT: "comment",
+    FEED: "feed"
+  };
+  const BLOCKED_KEYWORD_SCOPE_LABELS = {
+    [BLOCKED_KEYWORD_SCOPES.COMMENT]: "评论",
+    [BLOCKED_KEYWORD_SCOPES.FEED]: "帖子"
+  };
   const ROW_CLASS = "better-xiaoheihe-feed-row";
   const PREVIEW_CLASS = "better-xiaoheihe-comment-preview";
   const IMAGE_VIEWER_CLASS = "better-xiaoheihe-image-viewer";
@@ -46,10 +60,13 @@
 
   const commentCache = new Map();
   const emojiCache = new Map();
+  const userLevelCache = new Map();
   const blockedKeywordHitKeys = new Set();
   const capturedApiParams = {};
   let hideCyComments = readHideCyCommentsState();
   let blockedKeywords = readBlockedKeywordsState();
+  let levelFilters = readLevelFiltersState();
+  let activeBlockedKeywordScope = BLOCKED_KEYWORD_SCOPES.FEED;
   let hotSearchPromise = null;
   let leftMenuOriginalPosition = null;
   let emojiPromise = null;
@@ -58,6 +75,7 @@
   let rowResizeObserver = null;
   let topMenuOutsideClickBound = false;
   let feedAwardCaptureBound = false;
+  let topicBlockContextMenuBound = false;
   let imageViewerKeydownBound = false;
   let activeImageViewerImages = [];
   let activeImageViewerIndex = 0;
@@ -109,17 +127,28 @@
     return String(keyword || "").trim();
   }
 
+  function normalizeBlockedKeywordScope(scope) {
+    if (scope === "content" || scope === "topic") {
+      return BLOCKED_KEYWORD_SCOPES.FEED;
+    }
+
+    return Object.values(BLOCKED_KEYWORD_SCOPES).includes(scope)
+      ? scope
+      : BLOCKED_KEYWORD_SCOPES.COMMENT;
+  }
+
   function normalizeBlockedKeywords(keywords) {
     const seen = new Set();
     return (Array.isArray(keywords) ? keywords : [])
       .map((item) => {
         const keyword = normalizeBlockedKeyword(typeof item === "string" ? item : item?.keyword);
         const count = Math.max(0, Number.parseInt(typeof item === "object" && item ? item.count : 0, 10) || 0);
-        return { keyword, count };
+        const scope = normalizeBlockedKeywordScope(typeof item === "object" && item ? item.scope : null);
+        return { keyword, count, scope };
       })
       .filter((item) => {
-        const key = item.keyword.toLowerCase();
-        if (!key || seen.has(key)) {
+        const key = `${item.scope}:${item.keyword.toLowerCase()}`;
+        if (!item.keyword || seen.has(key)) {
           return false;
         }
         seen.add(key);
@@ -130,7 +159,8 @@
   function serializeBlockedKeywordsState() {
     return blockedKeywords.map((item) => ({
       keyword: item.keyword,
-      count: Math.max(0, Number.parseInt(item.count, 10) || 0)
+      count: Math.max(0, Number.parseInt(item.count, 10) || 0),
+      scope: normalizeBlockedKeywordScope(item.scope)
     }));
   }
 
@@ -155,6 +185,72 @@
     persistBlockedKeywordsState();
   }
 
+  function createDefaultLevelFilter() {
+    return {
+      enabled: false,
+      maxLevel: LEVEL_FILTER_MIN
+    };
+  }
+
+  function normalizeLevelFilter(filter) {
+    const normalized = createDefaultLevelFilter();
+    if (!filter || typeof filter !== "object") {
+      return normalized;
+    }
+
+    const maxLevel = Number.parseInt(filter.maxLevel, 10);
+    normalized.enabled = filter.enabled === true || filter.enabled === "1" || filter.enabled === "true";
+    normalized.maxLevel = Math.min(LEVEL_FILTER_MAX, Math.max(LEVEL_FILTER_MIN, Number.isFinite(maxLevel) ? maxLevel : LEVEL_FILTER_MIN));
+    return normalized;
+  }
+
+  function normalizeLevelFilters(filters) {
+    return Object.values(BLOCKED_KEYWORD_SCOPES).reduce((result, scope) => {
+      result[scope] = normalizeLevelFilter(filters?.[scope]);
+      return result;
+    }, {});
+  }
+
+  function readLevelFiltersState() {
+    try {
+      return normalizeLevelFilters(JSON.parse(localStorage.getItem(LEVEL_FILTERS_STORAGE_KEY) || "{}"));
+    } catch {
+      return normalizeLevelFilters({});
+    }
+  }
+
+  function persistLevelFiltersState() {
+    try {
+      localStorage.setItem(LEVEL_FILTERS_STORAGE_KEY, JSON.stringify(levelFilters));
+    } catch {
+      // Keep the in-memory level filters for the current page if localStorage is unavailable.
+    }
+  }
+
+  function writeLevelFilterState(scope, nextFilter) {
+    const normalizedScope = normalizeBlockedKeywordScope(scope);
+    levelFilters = normalizeLevelFilters({
+      ...levelFilters,
+      [normalizedScope]: {
+        ...levelFilters[normalizedScope],
+        ...nextFilter
+      }
+    });
+    persistLevelFiltersState();
+  }
+
+  function syncLevelFiltersState() {
+    const savedFilters = readLevelFiltersState();
+    if (JSON.stringify(savedFilters) === JSON.stringify(levelFilters)) {
+      renderSettingsPanel();
+      return;
+    }
+
+    levelFilters = savedFilters;
+    renderSettingsPanel();
+    refreshAllKeywordFilters();
+  }
+
   function syncBlockedKeywordsState() {
     const savedKeywords = readBlockedKeywordsState();
     if (JSON.stringify(savedKeywords) === JSON.stringify(blockedKeywords)) {
@@ -163,7 +259,7 @@
 
     blockedKeywords = savedKeywords;
     renderSettingsPanel();
-    refreshAllCommentFilters();
+    refreshAllKeywordFilters();
   }
 
   function injectLayoutStyle() {
@@ -300,6 +396,64 @@
         display: none !important;
       }
 
+      .${TOPIC_BLOCK_MENU_CLASS} {
+        box-sizing: border-box;
+        position: fixed;
+        z-index: 10001;
+        width: max-content;
+        min-width: 0;
+        max-width: calc(100vw - 16px);
+        padding: 6px;
+        border: 1px solid #eef0f2;
+        border-radius: 8px;
+        background: #fff;
+        box-shadow: 0 10px 30px rgba(20, 25, 30, 0.16);
+        color: #14191e;
+        font-size: 13px;
+      }
+
+      .${TOPIC_BLOCK_MENU_CLASS}[hidden] {
+        display: none !important;
+      }
+
+      .${TOPIC_BLOCK_MENU_CLASS} .better-topic-block-menu__button {
+        box-sizing: border-box;
+        display: inline-flex;
+        width: auto;
+        max-width: calc(100vw - 28px);
+        min-width: 0;
+        align-items: center;
+        gap: 6px;
+        justify-content: flex-start;
+        padding: 8px 10px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: #14191e;
+        cursor: pointer;
+        font-size: 13px;
+        line-height: 18px;
+        text-align: left;
+        white-space: nowrap;
+      }
+
+      .${TOPIC_BLOCK_MENU_CLASS} .better-topic-block-menu__button:hover {
+        background: #f3f4f5;
+      }
+
+      .${TOPIC_BLOCK_MENU_CLASS} .better-topic-block-menu__icon {
+        width: 15px;
+        height: 15px;
+        flex: 0 0 auto;
+        color: #f04f5f;
+      }
+
+      .${TOPIC_BLOCK_MENU_CLASS} .better-topic-block-menu__label {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
       .${SETTINGS_PANEL_CLASS} .better-settings__title {
         margin-bottom: 10px;
         color: #14191e;
@@ -307,9 +461,146 @@
         line-height: 18px;
       }
 
+      .${SETTINGS_PANEL_CLASS} .better-settings__desc {
+        margin: -4px 0 10px;
+        color: #8a9299;
+        font-size: 12px;
+        line-height: 18px;
+      }
+
       .${SETTINGS_PANEL_CLASS} .better-settings__form {
         display: flex;
         gap: 8px;
+        flex-wrap: wrap;
+        margin-bottom: 10px;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__section {
+        margin-bottom: 10px;
+        padding: 10px;
+        border: 1px solid #eef0f2;
+        border-radius: 8px;
+        background: #fff;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__section:last-child {
+        margin-bottom: 0;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__section-title {
+        margin-bottom: 8px;
+        color: #14191e;
+        font-weight: 600;
+        line-height: 18px;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__level-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 8px;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__level-value {
+        color: #59636e;
+        font-size: 12px;
+        line-height: 18px;
+        white-space: nowrap;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__level-toggle {
+        display: inline-flex;
+        align-items: center;
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__level-enabled {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__level-switch {
+        box-sizing: border-box;
+        display: inline-flex;
+        position: relative;
+        width: 42px;
+        height: 22px;
+        align-items: center;
+        border-radius: 999px;
+        background: #d7dce1;
+        transition: background 0.18s ease;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__level-switch::after {
+        content: "";
+        position: absolute;
+        top: 3px;
+        left: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: #fff;
+        box-shadow: 0 1px 3px rgba(20, 25, 30, 0.2);
+        transition: transform 0.18s ease;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__level-enabled:checked + .better-settings__level-switch {
+        background: #2775d1;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__level-enabled:checked + .better-settings__level-switch::after {
+        transform: translateX(20px);
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__level-enabled:focus-visible + .better-settings__level-switch {
+        outline: 2px solid rgba(39, 117, 209, 0.35);
+        outline-offset: 2px;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__level-range {
+        box-sizing: border-box;
+        width: 100%;
+        accent-color: #2775d1;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__level-range:disabled {
+        opacity: 0.45;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__tabs {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 4px;
+        margin-bottom: 10px;
+        padding: 3px;
+        border-radius: 8px;
+        background: #f3f4f5;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__tab {
+        box-sizing: border-box;
+        height: 28px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: #59636e;
+        cursor: pointer;
+        font-size: 13px;
+        line-height: 28px;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__tab[aria-selected="true"] {
+        background: #fff;
+        color: #14191e;
+        font-weight: 600;
+        box-shadow: 0 1px 4px rgba(20, 25, 30, 0.08);
       }
 
       .${SETTINGS_PANEL_CLASS} .better-settings__input {
@@ -340,11 +631,10 @@
 
       .${SETTINGS_PANEL_CLASS} .better-settings__list {
         display: flex;
-        max-height: 190px;
+        max-height: var(--better-settings-list-max-height, 190px);
         overflow-y: auto;
         flex-direction: column;
         gap: 6px;
-        margin-top: 10px;
       }
 
       .${SETTINGS_PANEL_CLASS} .better-settings__keyword {
@@ -363,6 +653,17 @@
         flex: 1 1 auto;
         overflow: hidden;
         text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .${SETTINGS_PANEL_CLASS} .better-settings__keyword-scope {
+        flex: 0 0 auto;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: #e9f2ff;
+        color: #2775d1;
+        font-size: 12px;
+        line-height: 18px;
         white-space: nowrap;
       }
 
@@ -390,7 +691,6 @@
       }
 
       .${SETTINGS_PANEL_CLASS} .better-settings__empty {
-        margin-top: 10px;
         color: #a8afb7;
         line-height: 18px;
       }
@@ -450,6 +750,39 @@
         padding: 0 12px !important;
         justify-content: flex-start;
         border-radius: 6px;
+      }
+
+      .${HOME_LAYOUT_CLASS} .level-tag__wrapper.level-1,
+      .${HOME_LAYOUT_CLASS} .level-tag__wrapper.level-2,
+      .${HOME_LAYOUT_CLASS} .level-tag__wrapper.level-3,
+      .${HOME_LAYOUT_CLASS} .level-tag__wrapper.level-4,
+      .${HOME_LAYOUT_CLASS} .level-tag__wrapper.level-5,
+      .${HOME_LAYOUT_CLASS} .level-tag__wrapper.level-6 {
+        border-radius: 3px;
+        background: #eef0f2 !important;
+        color: #59636e !important;
+      }
+
+      .${HOME_LAYOUT_CLASS} .better-default-level-tag {
+        display: inline-flex !important;
+        vertical-align: middle;
+        flex: 0 0 auto;
+        align-items: center;
+        margin: 0 4px;
+      }
+
+      .${HOME_LAYOUT_CLASS} .comment-children-item > .better-default-level-tag {
+        position: relative;
+        top: -1px;
+      }
+
+      .${HOME_LAYOUT_CLASS} .better-default-level-tag .level-tag__wrapper {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 16px;
+        line-height: 16px;
+        white-space: nowrap;
       }
 
       .${HOME_LAYOUT_CLASS} .${TOP_MENU_CLASS} .hb-website__post-btn {
@@ -1222,6 +1555,199 @@
         line-height: 20px;
       }
 
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-layout-main__container--main {
+        box-sizing: border-box;
+        width: calc(100vw - 32px) !important;
+        max-width: none !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-layout__fake-frame,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-layout__fake-frame-container,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-link {
+        overflow: visible !important;
+        width: 100% !important;
+        max-width: none !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-link {
+        box-sizing: border-box;
+        display: grid !important;
+        grid-template-columns: minmax(0, 3fr) minmax(360px, 2fr);
+        align-items: start;
+        gap: 16px;
+        width: 100% !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-link__header {
+        grid-column: 1 / -1;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-link__container {
+        display: contents !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-post,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-image-text {
+        grid-column: 1;
+        min-width: 0;
+        width: 100% !important;
+        max-width: none !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-post .post__container,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-post .post__content,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-post .com-img,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-post .com-img-item {
+        max-width: 100% !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-post .com-img-item {
+        width: 100% !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-image-text .image-text__header-image,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-image-text .image-text__container {
+        width: 100% !important;
+        max-width: 100% !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-image-text .header-image__container {
+        width: 100% !important;
+        max-width: 100% !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment {
+        box-sizing: border-box;
+        display: flex;
+        grid-column: 2;
+        position: sticky;
+        top: 76px;
+        height: calc(100vh - 168px);
+        max-height: calc(100vh - 168px);
+        min-height: 0;
+        overflow: auto;
+        flex-direction: column;
+        width: 100% !important;
+        max-width: none !important;
+        padding: 0 0 12px 16px;
+        border-left: 1px solid #eef0f2;
+        background: #fff;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .comment__comment-header,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .hb-cpt__pagination,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .hb-cpt__pagination-outer,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .hb-cpt__pagination-inner {
+        position: static !important;
+        top: auto !important;
+        right: auto !important;
+        bottom: auto !important;
+        left: auto !important;
+        z-index: auto !important;
+        transform: none !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .comment__comment-header {
+        box-sizing: border-box;
+        flex: 0 0 auto;
+        margin: 0 !important;
+        padding: 0 0 10px !important;
+        background: #fff;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .hb-cpt__pagination,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .hb-cpt__pagination-outer,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .hb-cpt__pagination-inner {
+        box-sizing: border-box;
+        width: 100% !important;
+        height: auto !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .hb-cpt__pagination-inner {
+        display: flex !important;
+        align-items: center;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .better-comment-preview__toolbar {
+        margin-left: 16px !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .link-comment__list {
+        flex: 1 1 auto;
+        min-height: 0;
+        width: 100% !important;
+        margin-top: 0 !important;
+        padding-top: 0 !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .link-comment__comment-item,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .comment-item__content-container,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .comment-item__image-box,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .link-comment__comment-children {
+        box-sizing: border-box;
+        width: 100% !important;
+        max-width: 100% !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .comment-item__image-wrapper {
+        max-width: 100%;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment .comment-item__image {
+        max-width: 100%;
+        height: auto;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment > .hb-cpt__empty {
+        padding: 88px 0 !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment > .scroll-list__no-more-desc {
+        flex: 0 0 auto;
+        padding: 16px 0 4px !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment::-webkit-scrollbar {
+        width: 6px;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment::-webkit-scrollbar-thumb {
+        border-radius: 999px;
+        background: #d7dce1;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment::-webkit-scrollbar-track {
+        background: transparent;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-reply {
+        box-sizing: border-box;
+        grid-column: 2;
+        position: sticky !important;
+        right: auto !important;
+        bottom: 12px !important;
+        left: auto !important;
+        z-index: 20;
+        width: 100% !important;
+        max-width: none !important;
+        margin-top: -8px;
+        border-left: 1px solid #eef0f2;
+        background: #fff;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-reply__main-box {
+        box-sizing: border-box;
+        width: 100% !important;
+      }
+
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .scroll-list__no-more-desc,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-cpt__empty,
+      .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .scroll-list__button-group {
+        grid-column: 2;
+      }
+
       @media (max-width: 1180px) {
         .${HOME_LAYOUT_CLASS} .${ROW_CLASS} {
           grid-template-columns: minmax(0, 1fr);
@@ -1229,6 +1755,35 @@
 
         .${HOME_LAYOUT_CLASS} .${PREVIEW_CLASS} {
           display: none;
+        }
+
+        .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-layout-main__container--main {
+          width: 100% !important;
+          max-width: 100% !important;
+        }
+
+        .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-link {
+          display: block !important;
+        }
+
+        .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .hb-bbs-link__container {
+          display: block !important;
+        }
+
+        .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-comment {
+          position: static;
+          height: auto;
+          max-height: none;
+          overflow: visible;
+          padding-left: 0;
+          border-left: 0;
+        }
+
+        .${HOME_LAYOUT_CLASS}.${LINK_DETAIL_LAYOUT_CLASS} .link-reply {
+          position: sticky !important;
+          bottom: 0 !important;
+          margin-top: 0;
+          border-left: 0;
         }
       }
     `;
@@ -2082,6 +2637,7 @@
     const groups = Array.isArray(data?.result?.comments) ? data.result.comments : [];
     return groups.map((group) => {
       const list = Array.isArray(group.comment) ? group.comment : [];
+      list.forEach(rememberCommentUserLevels);
       const root = list[0];
       const replies = list.slice(1, 2);
       return {
@@ -2107,16 +2663,24 @@
       data?.comments
     ];
     const comments = candidates.find(Array.isArray) || [];
-    return comments
+    const normalizedComments = comments
       .flatMap((item) => Array.isArray(item?.comment) ? item.comment : [item])
       .filter((comment) => comment && String(getCommentId(comment)) !== String(rootCommentId));
+    normalizedComments.forEach(rememberCommentUserLevels);
+    return normalizedComments;
   }
 
   function normalizeUserLevel(level) {
-    const value = Number(level);
-    if (!Number.isInteger(value) || value <= 0) {
+    const match = String(level ?? "").match(/\d+/);
+    if (!match) {
       return "";
     }
+
+    const value = Number.parseInt(match[0], 10);
+    if (!Number.isFinite(value) || value <= 0) {
+      return "";
+    }
+
     return String(value);
   }
 
@@ -2135,6 +2699,74 @@
         <div class="level-tag__wrapper level-${escapeHtml(normalizedLevel)}"> Lv.${escapeHtml(normalizedLevel)}</div>
       </div>
     `;
+  }
+
+  function getRawUserLevel(user) {
+    return user?.level_info?.level
+      ?? user?.level
+      ?? user?.user_level
+      ?? user?.levelInfo?.level
+      ?? "";
+  }
+
+  function rememberUserLevel(user) {
+    const profileId = getUserProfileId(user || {});
+    const normalizedLevel = normalizeUserLevel(getRawUserLevel(user || {}));
+    if (profileId && normalizedLevel) {
+      userLevelCache.set(String(profileId), normalizedLevel);
+    }
+  }
+
+  function rememberCommentUserLevels(comment) {
+    rememberUserLevel(comment?.user);
+    rememberUserLevel(comment?.replyuser);
+  }
+
+  function getUserDisplayLevel(user) {
+    const normalizedLevel = normalizeUserLevel(getRawUserLevel(user || {}));
+    if (normalizedLevel) {
+      return normalizedLevel;
+    }
+
+    const profileId = getUserProfileId(user || {});
+    return profileId ? userLevelCache.get(String(profileId)) || "" : "";
+  }
+
+  function parseUserLevelValue(level) {
+    if (level === null || level === undefined || level === "") {
+      return DEFAULT_USER_LEVEL;
+    }
+
+    const match = String(level).match(/\d+/);
+    if (!match) {
+      return DEFAULT_USER_LEVEL;
+    }
+
+    const value = Number.parseInt(match[0], 10);
+    if (!Number.isFinite(value) || value < 0) {
+      return DEFAULT_USER_LEVEL;
+    }
+
+    return Math.min(LEVEL_FILTER_MAX, value);
+  }
+
+  function getCommentUserLevel(comment) {
+    const user = comment?.user || {};
+    return parseUserLevelValue(
+      getRawUserLevel(user)
+      || comment?.level
+      || comment?.user_level
+    );
+  }
+
+  function shouldHideByLevel(level, scope) {
+    const filter = levelFilters[normalizeBlockedKeywordScope(scope)];
+    const normalizedLevel = parseUserLevelValue(level);
+    return Boolean(filter?.enabled && normalizedLevel < filter.maxLevel);
+  }
+
+  function getLevelFilterLabel(maxLevel) {
+    return `Lv.${Math.min(LEVEL_FILTER_MAX, Math.max(LEVEL_FILTER_MIN, Number.parseInt(maxLevel, 10) || LEVEL_FILTER_MIN))}`;
   }
 
   function getUserProfileId(user) {
@@ -2161,7 +2793,7 @@
       <${tagName}${href} class="header__user better-comment-preview__user">
         ${renderUserAvatar(user)}
         <p class="list-content__username better-comment-preview__name">${escapeHtml(user.username || "匿名用户")}</p>
-        ${renderUserLevel(user.level_info?.level)}
+        ${renderUserLevel(getUserDisplayLevel(user))}
       </${tagName}>
         ${owner}
       </div>
@@ -2275,7 +2907,7 @@
     const rootCommentId = getCommentId(group.root);
     const loadedCount = group.replies?.length || 0;
     const replyCount = Math.max(Number(group.replyCount) || 0, loadedCount);
-    const hasMore = group.repliesHasMore || replyCount > loadedCount;
+    const hasMore = Boolean(group.repliesHasMore);
 
     if (!rootCommentId || (!hasMore && !group.repliesFailed && !group.repliesLoading)) {
       return "";
@@ -2309,14 +2941,18 @@
     return comment?.is_cy === 1 || comment?.is_cy === true || comment?.is_cy === "1";
   }
 
-  function getBlockedKeywordHitKey(keyword, comment) {
-    const commentKey = getCommentId(comment)
-      || `${comment?.userid || ""}:${comment?.create_at || ""}:${normalizeCommentText(comment?.text)}`;
-    return `${keyword.toLowerCase()}:${commentKey}`;
+  function getBlockedKeywordHitKey(keywordItem, targetKey) {
+    return `${normalizeBlockedKeywordScope(keywordItem.scope)}:${keywordItem.keyword.toLowerCase()}:${targetKey}`;
   }
 
-  function recordBlockedKeywordHit(keywordItem, comment) {
-    const hitKey = getBlockedKeywordHitKey(keywordItem.keyword, comment);
+  function getCommentBlockedKeywordTargetKey(comment) {
+    const commentKey = getCommentId(comment)
+      || `${comment?.userid || ""}:${comment?.create_at || ""}:${normalizeCommentText(comment?.text)}`;
+    return `comment:${commentKey}`;
+  }
+
+  function recordBlockedKeywordHit(keywordItem, targetKey) {
+    const hitKey = getBlockedKeywordHitKey(keywordItem, targetKey);
     if (blockedKeywordHitKeys.has(hitKey)) {
       return;
     }
@@ -2327,15 +2963,29 @@
     renderSettingsPanel();
   }
 
-  function isBlockedByKeyword(comment) {
-    if (!blockedKeywords.length) {
+  function getBlockedKeywordsByScope(scope) {
+    const normalizedScope = normalizeBlockedKeywordScope(scope);
+    return blockedKeywords.filter((item) => normalizeBlockedKeywordScope(item.scope) === normalizedScope);
+  }
+
+  function isBlockedTextByKeyword(text, scope, targetKey) {
+    const scopedKeywords = getBlockedKeywordsByScope(scope);
+    if (!scopedKeywords.length) {
       return false;
     }
 
-    const text = normalizeCommentText(comment?.text).toLowerCase();
-    const matchedKeywords = blockedKeywords.filter((item) => text.includes(item.keyword.toLowerCase()));
-    matchedKeywords.forEach((item) => recordBlockedKeywordHit(item, comment));
+    const normalizedText = normalizeCommentText(text).toLowerCase();
+    const matchedKeywords = scopedKeywords.filter((item) => normalizedText.includes(item.keyword.toLowerCase()));
+    matchedKeywords.forEach((item) => recordBlockedKeywordHit(item, targetKey));
     return matchedKeywords.length > 0;
+  }
+
+  function isBlockedByKeyword(comment) {
+    return isBlockedTextByKeyword(
+      comment?.text,
+      BLOCKED_KEYWORD_SCOPES.COMMENT,
+      getCommentBlockedKeywordTargetKey(comment)
+    );
   }
 
   function countCommentGroupItems(groups) {
@@ -2351,7 +3001,9 @@
   }
 
   function shouldHideComment(comment) {
-    return (hideCyComments && isCyComment(comment)) || isBlockedByKeyword(comment);
+    return (hideCyComments && isCyComment(comment))
+      || isBlockedByKeyword(comment)
+      || shouldHideByLevel(getCommentUserLevel(comment), BLOCKED_KEYWORD_SCOPES.COMMENT);
   }
 
   function getVisibleCommentGroups(commentGroups) {
@@ -2410,7 +3062,7 @@
       return '<div class="better-comment-preview__loading-more">评论加载中</div>';
     }
     if (!commentGroups.length && hiddenCount) {
-      return '<div class="better-comment-preview__empty">插眼评论已屏蔽</div>';
+      return '<div class="better-comment-preview__empty">评论已屏蔽</div>';
     }
     if (!commentGroups.length) {
       return '<div class="better-comment-preview__empty">暂无评论</div>';
@@ -3056,6 +3708,163 @@
     return item.querySelector(".content-list__comment-cnt")?.textContent?.trim() || "0";
   }
 
+  function getFeedItemContentText(item) {
+    return [
+      item.querySelector(".bbs-content__title")?.textContent,
+      item.querySelector(".bbs-content__content")?.textContent
+    ].filter(Boolean).join("\n");
+  }
+
+  function getFeedItemTopicText(item) {
+    return Array.from(item.querySelectorAll(".content-tag-text"))
+      .map((tag) => tag.textContent?.trim())
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  function getLevelFromElement(container) {
+    const levelElement = container?.querySelector?.(
+      '.level-tag__wrapper[class*="level-"], .list-content__level .level-tag__wrapper, .hb-cpt__level-tag .level-tag__wrapper'
+    );
+    if (!levelElement) {
+      return null;
+    }
+
+    const classLevel = Array.from(levelElement.classList || [])
+      .map((className) => className.match(/^level-(\d+)/)?.[1])
+      .find(Boolean);
+    return parseUserLevelValue(classLevel || levelElement.textContent);
+  }
+
+  function getFeedItemUserLevel(item) {
+    return getLevelFromElement(item);
+  }
+
+  function createDefaultLevelTagElement() {
+    const normalizedLevel = String(DEFAULT_USER_LEVEL);
+    const tag = document.createElement("div");
+    tag.className = "hb-cpt__level-tag list-content__level better-default-level-tag";
+    tag.style.width = `${getLevelTagWidth(normalizedLevel)}px`;
+
+    const wrapper = document.createElement("div");
+    wrapper.className = `level-tag__wrapper level-${normalizedLevel}`;
+    wrapper.textContent = ` Lv.${normalizedLevel}`;
+    tag.appendChild(wrapper);
+    return tag;
+  }
+
+  function ensureDefaultUserLevelTag(userContainer) {
+    if (!userContainer || userContainer.querySelector(".hb-cpt__level-tag, .level-tag__wrapper")) {
+      return;
+    }
+
+    const nameElement = userContainer.matches?.(".list-content__username, .name, .info-box__username, .children-item__comment-creator")
+      ? userContainer
+      : userContainer.querySelector(".list-content__username, .name, .info-box__username, .children-item__comment-creator");
+    if (!nameElement) {
+      return;
+    }
+
+    nameElement.insertAdjacentElement("afterend", createDefaultLevelTagElement());
+  }
+
+  function ensureFeedItemUserLevel(item) {
+    ensureDefaultUserLevelTag(item?.querySelector?.(".header__user"));
+  }
+
+  function ensureLinkPageCommentUserLevels() {
+    if (!isLinkPage()) {
+      return;
+    }
+
+    document.querySelectorAll(".link-comment .better-default-level-tag").forEach((tag) => {
+      tag.remove();
+    });
+  }
+
+  function moveLinkPageEmptyStateIntoCommentPanel() {
+    if (!isLinkPage()) {
+      return;
+    }
+
+    const commentPanel = document.querySelector(".hb-bbs-link .link-comment");
+    const emptyState = document.querySelector(".hb-bbs-link__container > .hb-cpt__empty");
+    if (!commentPanel) {
+      return;
+    }
+
+    if (emptyState) {
+      commentPanel.appendChild(emptyState);
+    }
+
+    const noMoreDesc = document.querySelector(".hb-bbs-link__container > .scroll-list__no-more-desc");
+    if (noMoreDesc) {
+      commentPanel.appendChild(noMoreDesc);
+    }
+  }
+
+  function getTopicTextFromContextTarget(target) {
+    const tag = target?.closest?.(".content-list__tag-item, .hb-cpt__content-tag, .content-tag-text, .hb-view-catalog__button");
+    if (!tag) {
+      return "";
+    }
+
+    const textNode = tag.querySelector?.(".content-tag-text") || tag;
+    return normalizeBlockedKeyword(textNode.textContent);
+  }
+
+  function getFeedItemBlockedTargetKey(item, scope) {
+    return `${normalizeBlockedKeywordScope(scope)}:${getLinkIdFromItem(item) || item.getAttribute("href") || getFeedItemContentText(item)}`;
+  }
+
+  function shouldHideFeedItem(item) {
+    const feedText = [
+      getFeedItemContentText(item),
+      getFeedItemTopicText(item)
+    ].filter(Boolean).join("\n");
+
+    return isBlockedTextByKeyword(
+      feedText,
+      BLOCKED_KEYWORD_SCOPES.FEED,
+      getFeedItemBlockedTargetKey(item, BLOCKED_KEYWORD_SCOPES.FEED)
+    ) || shouldHideByLevel(getFeedItemUserLevel(item), BLOCKED_KEYWORD_SCOPES.FEED);
+  }
+
+  function getTopicEntryText(entry) {
+    return normalizeBlockedKeyword(entry?.textContent);
+  }
+
+  function shouldHideTopicEntry(entry) {
+    const topicText = getTopicEntryText(entry);
+    if (!topicText) {
+      return false;
+    }
+
+    return isBlockedTextByKeyword(
+      topicText,
+      BLOCKED_KEYWORD_SCOPES.FEED,
+      `topic-entry:${topicText}`
+    );
+  }
+
+  function applyFeedItemKeywordFilter(row, item) {
+    if (!row || !item) {
+      return;
+    }
+
+    const shouldHide = shouldHideFeedItem(item);
+    row.hidden = shouldHide;
+    row.style.display = shouldHide ? "none" : "";
+  }
+
+  function refreshTopicEntryFilters() {
+    document.querySelectorAll(".hb-view-catalog__button").forEach((entry) => {
+      const shouldHide = shouldHideTopicEntry(entry);
+      entry.hidden = shouldHide;
+      entry.style.display = shouldHide ? "none" : "";
+    });
+  }
+
   function ensureFeedItemPublishTime(item) {
     const bottomRight = item.querySelector(".content-list__bottom--right");
     if (!bottomRight) {
@@ -3146,6 +3955,89 @@
     }, true);
   }
 
+  function bindTopicBlockContextMenu() {
+    if (topicBlockContextMenuBound) {
+      return;
+    }
+
+    topicBlockContextMenuBound = true;
+    document.addEventListener("contextmenu", (event) => {
+      if (!(event.target instanceof Element) || !document.documentElement.classList.contains(HOME_LAYOUT_CLASS)) {
+        return;
+      }
+
+      const topicText = getTopicTextFromContextTarget(event.target);
+      if (!topicText) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+      openTopicBlockMenu(topicText, event.clientX, event.clientY);
+    }, true);
+  }
+
+  function closeTopicBlockMenu() {
+    document.querySelector(`.${TOPIC_BLOCK_MENU_CLASS}`)?.remove();
+  }
+
+  function positionTopicBlockMenu(menu, x, y) {
+    const margin = 8;
+    const left = Math.min(window.innerWidth - menu.offsetWidth - margin, Math.max(margin, x));
+    const top = Math.min(window.innerHeight - menu.offsetHeight - margin, Math.max(margin, y));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
+
+  function openTopicBlockMenu(topicText, x, y) {
+    closeTopicBlockMenu();
+
+    const menu = document.createElement("div");
+    menu.className = TOPIC_BLOCK_MENU_CLASS;
+    menu.innerHTML = `
+      <button class="better-topic-block-menu__button" type="button">
+        <svg class="better-topic-block-menu__icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"></circle>
+          <path d="M6.7 17.3 17.3 6.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+        </svg>
+        <span class="better-topic-block-menu__label">屏蔽「${escapeHtml(topicText)}」</span>
+      </button>
+    `;
+    menu.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!(event.target instanceof Element) || !event.target.closest(".better-topic-block-menu__button")) {
+        return;
+      }
+
+      addFeedBlockedKeywordFromTopic(topicText);
+      closeTopicBlockMenu();
+    });
+    document.body.appendChild(menu);
+    positionTopicBlockMenu(menu, x, y);
+
+    const closeOnOutsideClick = (event) => {
+      if (event.target instanceof Element && event.target.closest(`.${TOPIC_BLOCK_MENU_CLASS}`)) {
+        return;
+      }
+      closeTopicBlockMenu();
+      document.removeEventListener("click", closeOnOutsideClick, true);
+      document.removeEventListener("keydown", closeOnEscape, true);
+    };
+    const closeOnEscape = (event) => {
+      if (event.key !== "Escape") {
+        return;
+      }
+      closeTopicBlockMenu();
+      document.removeEventListener("click", closeOnOutsideClick, true);
+      document.removeEventListener("keydown", closeOnEscape, true);
+    };
+
+    window.setTimeout(() => {
+      document.addEventListener("click", closeOnOutsideClick, true);
+      document.addEventListener("keydown", closeOnEscape, true);
+    }, 0);
+  }
+
   function syncRowHeight(row) {
     if (!row) {
       return;
@@ -3214,6 +4106,7 @@
     }
 
     bindFeedItemActions(item, linkId);
+    ensureFeedItemUserLevel(item);
     setFeedItemPublishTime(item, commentCache.get(linkId)?.linkCreateAt);
 
     const searchResultRow = item.parentElement?.classList.contains("search-result__link")
@@ -3232,6 +4125,7 @@
       row.appendChild(item);
     }
     row.appendChild(preview);
+    applyFeedItemKeywordFilter(row, item);
     renderPreview(preview, null);
     observeRowHeight(row, item);
     observePreview(preview);
@@ -3239,6 +4133,14 @@
 
   function enhanceFeed() {
     document.querySelectorAll(FEED_ITEM_SELECTOR).forEach(enhanceFeedItem);
+    refreshFeedItemFilters();
+  }
+
+  function refreshFeedItemFilters() {
+    document.querySelectorAll(`.${ROW_CLASS}`).forEach((row) => {
+      applyFeedItemKeywordFilter(row, getRowFeedItem(row));
+    });
+    refreshTopicEntryFilters();
   }
 
   function getTopMenuMountPoint() {
@@ -3383,22 +4285,68 @@
     document.querySelector(`.${SETTINGS_PANEL_CLASS}`)?.remove();
   }
 
-  function addBlockedKeyword(keyword) {
+  function hasBlockedKeyword(keyword, scope) {
+    const normalized = normalizeBlockedKeyword(keyword).toLowerCase();
+    const normalizedScope = normalizeBlockedKeywordScope(scope);
+    return blockedKeywords.some((item) => {
+      return item.keyword.toLowerCase() === normalized && normalizeBlockedKeywordScope(item.scope) === normalizedScope;
+    });
+  }
+
+  function setActiveBlockedKeywordScope(scope) {
+    activeBlockedKeywordScope = normalizeBlockedKeywordScope(scope);
+    renderSettingsPanel();
+  }
+
+  function addBlockedKeyword(keyword, scope = BLOCKED_KEYWORD_SCOPES.COMMENT) {
     const normalized = normalizeBlockedKeyword(keyword);
     if (!normalized) {
       return;
     }
 
-    writeBlockedKeywordsState([...blockedKeywords, { keyword: normalized, count: 0 }]);
+    writeBlockedKeywordsState([...blockedKeywords, {
+      keyword: normalized,
+      count: 0,
+      scope: normalizeBlockedKeywordScope(scope)
+    }]);
     renderSettingsPanel();
-    refreshAllCommentFilters();
+    scheduleKeywordFiltersRefresh();
   }
 
-  function removeBlockedKeyword(keyword) {
+  function addFeedBlockedKeywordFromTopic(topicText) {
+    const normalized = normalizeBlockedKeyword(topicText);
+    if (!normalized) {
+      return;
+    }
+
+    if (hasBlockedKeyword(normalized, BLOCKED_KEYWORD_SCOPES.FEED)) {
+      scheduleKeywordFiltersRefresh();
+      return;
+    }
+
+    addBlockedKeyword(normalized, BLOCKED_KEYWORD_SCOPES.FEED);
+  }
+
+  function removeBlockedKeyword(keyword, scope = BLOCKED_KEYWORD_SCOPES.COMMENT) {
     const normalized = normalizeBlockedKeyword(keyword).toLowerCase();
-    writeBlockedKeywordsState(blockedKeywords.filter((item) => item.keyword.toLowerCase() !== normalized));
+    const normalizedScope = normalizeBlockedKeywordScope(scope);
+    writeBlockedKeywordsState(blockedKeywords.filter((item) => {
+      return item.keyword.toLowerCase() !== normalized || normalizeBlockedKeywordScope(item.scope) !== normalizedScope;
+    }));
     renderSettingsPanel();
-    refreshAllCommentFilters();
+    scheduleKeywordFiltersRefresh();
+  }
+
+  function updateLevelFilter(scope, nextFilter, options = {}) {
+    const shouldRender = options.render !== false;
+    const shouldRefresh = options.refresh !== false;
+    writeLevelFilterState(scope, nextFilter);
+    if (shouldRender) {
+      renderSettingsPanel();
+    }
+    if (shouldRefresh) {
+      scheduleKeywordFiltersRefresh();
+    }
   }
 
   function positionSettingsPanel(panel, button) {
@@ -3407,6 +4355,25 @@
     const left = Math.min(window.innerWidth - panel.offsetWidth - margin, Math.max(margin, rect.right - panel.offsetWidth));
     panel.style.left = `${left}px`;
     panel.style.top = `${rect.bottom + margin}px`;
+    const list = panel.querySelector(".better-settings__list");
+    if (!list) {
+      return;
+    }
+
+    list.style.maxHeight = "";
+    const listRect = list.getBoundingClientRect();
+    const availableListHeight = window.innerHeight - listRect.top - margin;
+    list.style.maxHeight = `${Math.max(120, availableListHeight)}px`;
+  }
+
+  function repositionSettingsPanelIfOpen() {
+    const panel = document.querySelector(`.${SETTINGS_PANEL_CLASS}`);
+    const button = document.querySelector(`.${SETTINGS_ENTRY_CLASS}`);
+    if (!panel || panel.hidden || !button) {
+      return;
+    }
+
+    positionSettingsPanel(panel, button);
   }
 
   function renderSettingsPanel() {
@@ -3415,28 +4382,54 @@
       return;
     }
 
-    const listHtml = blockedKeywords.length
+    const activeScope = normalizeBlockedKeywordScope(activeBlockedKeywordScope);
+    const visibleBlockedKeywords = blockedKeywords.filter((item) => normalizeBlockedKeywordScope(item.scope) === activeScope);
+    const activeLevelFilter = levelFilters[activeScope] || createDefaultLevelFilter();
+    const activeLevelLabel = getLevelFilterLabel(activeLevelFilter.maxLevel);
+    const listHtml = visibleBlockedKeywords.length
       ? `<div class="better-settings__list">
-          ${blockedKeywords.map((item) => `
+          ${visibleBlockedKeywords.map((item) => `
             <div class="better-settings__keyword">
+              <span class="better-settings__keyword-scope">${escapeHtml(BLOCKED_KEYWORD_SCOPE_LABELS[normalizeBlockedKeywordScope(item.scope)])}</span>
               <span class="better-settings__keyword-text" title="${escapeHtml(item.keyword)}">${escapeHtml(item.keyword)}</span>
               <span class="better-settings__keyword-actions">
                 <span class="better-settings__keyword-count" title="屏蔽生效次数">${escapeHtml(item.count)} 次</span>
-                <button class="better-settings__remove" type="button" data-keyword="${escapeHtml(item.keyword)}" aria-label="删除关键词 ${escapeHtml(item.keyword)}">×</button>
+                <button class="better-settings__remove" type="button" data-keyword="${escapeHtml(item.keyword)}" data-scope="${escapeHtml(normalizeBlockedKeywordScope(item.scope))}" aria-label="删除关键词 ${escapeHtml(item.keyword)}">×</button>
               </span>
             </div>
           `).join("")}
         </div>`
-      : '<div class="better-settings__empty">暂无屏蔽关键词</div>';
+      : `<div class="better-settings__empty">暂无${escapeHtml(BLOCKED_KEYWORD_SCOPE_LABELS[activeScope])}屏蔽关键词</div>`;
 
     panel.innerHTML = `
-      <div class="better-settings__title">屏蔽关键词</div>
-      <form class="better-settings__form">
-        <input class="better-settings__input" type="text" placeholder="输入关键词">
-        <button class="better-settings__add" type="submit">添加</button>
-      </form>
-      ${listHtml}
+      <div class="better-settings__tabs" role="tablist" aria-label="屏蔽范围">
+        <button class="better-settings__tab" type="button" role="tab" data-scope="${BLOCKED_KEYWORD_SCOPES.FEED}" aria-selected="${activeBlockedKeywordScope === BLOCKED_KEYWORD_SCOPES.FEED ? "true" : "false"}">帖子</button>
+        <button class="better-settings__tab" type="button" role="tab" data-scope="${BLOCKED_KEYWORD_SCOPES.COMMENT}" aria-selected="${activeBlockedKeywordScope === BLOCKED_KEYWORD_SCOPES.COMMENT ? "true" : "false"}">评论</button>
+      </div>
+      <div class="better-settings__section">
+        <div class="better-settings__level-row">
+          <span class="better-settings__section-title">等级过滤</span>
+          <label class="better-settings__level-toggle">
+            <input class="better-settings__level-enabled" type="checkbox" data-scope="${escapeHtml(activeScope)}"${activeLevelFilter.enabled ? " checked" : ""}>
+            <span class="better-settings__level-switch" aria-hidden="true"></span>
+          </label>
+        </div>
+        <div class="better-settings__level-row">
+          <span class="better-settings__level-value">展示 ${escapeHtml(activeLevelLabel)} 及以上${escapeHtml(BLOCKED_KEYWORD_SCOPE_LABELS[activeScope])}</span>
+        </div>
+        <input class="better-settings__level-range" type="range" min="${LEVEL_FILTER_MIN}" max="${LEVEL_FILTER_MAX}" step="1" value="${escapeHtml(activeLevelFilter.maxLevel)}" data-scope="${escapeHtml(activeScope)}">
+      </div>
+      <div class="better-settings__section">
+        <div class="better-settings__section-title">屏蔽关键词</div>
+        <div class="better-settings__desc">评论关键词隐藏评论；帖子关键词同时匹配标题、正文和分区/话题，命中后隐藏整条帖子。</div>
+        <form class="better-settings__form">
+          <input class="better-settings__input" type="text" placeholder="输入关键词">
+          <button class="better-settings__add" type="submit">添加</button>
+        </form>
+        ${listHtml}
+      </div>
     `;
+    repositionSettingsPanelIfOpen();
   }
 
   function ensureSettingsPanel() {
@@ -3456,7 +4449,49 @@
 
       const removeButton = event.target.closest(".better-settings__remove");
       if (removeButton && panel.contains(removeButton)) {
-        removeBlockedKeyword(removeButton.dataset.keyword);
+        removeBlockedKeyword(removeButton.dataset.keyword, removeButton.dataset.scope);
+        return;
+      }
+
+      const scopeTab = event.target.closest(".better-settings__tab");
+      if (scopeTab && panel.contains(scopeTab)) {
+        setActiveBlockedKeywordScope(scopeTab.dataset.scope);
+        panel.querySelector(".better-settings__input")?.focus();
+      }
+    });
+    panel.addEventListener("input", (event) => {
+      if (!(event.target instanceof Element)) {
+        return;
+      }
+
+      if (event.target.matches(".better-settings__level-range")) {
+        updateLevelFilter(event.target.dataset.scope, {
+          maxLevel: event.target.value
+        }, {
+          render: false,
+          refresh: false
+        });
+        const scope = normalizeBlockedKeywordScope(event.target.dataset.scope);
+        const valueLabel = panel.querySelector(".better-settings__level-value");
+        if (valueLabel) {
+          valueLabel.textContent = `展示 ${getLevelFilterLabel(Number.parseInt(event.target.value, 10) || LEVEL_FILTER_MIN)} 及以上${BLOCKED_KEYWORD_SCOPE_LABELS[scope]}`;
+        }
+      }
+    });
+    panel.addEventListener("change", (event) => {
+      if (!(event.target instanceof Element)) {
+        return;
+      }
+
+      if (event.target.matches(".better-settings__level-enabled")) {
+        updateLevelFilter(event.target.dataset.scope, {
+          enabled: event.target.checked
+        });
+        return;
+      }
+
+      if (event.target.matches(".better-settings__level-range")) {
+        scheduleKeywordFiltersRefresh();
       }
     });
     panel.addEventListener("submit", (event) => {
@@ -3466,7 +4501,8 @@
         return;
       }
 
-      addBlockedKeyword(input.value);
+      const selectedTab = panel.querySelector('.better-settings__tab[aria-selected="true"]');
+      addBlockedKeyword(input.value, selectedTab?.dataset.scope || activeBlockedKeywordScope);
       input.value = "";
       input.focus();
     });
@@ -3484,6 +4520,15 @@
     button?.setAttribute("aria-expanded", "false");
   }
 
+  function bindSettingsPanelResizeSync() {
+    if (window.__betterXiaoheiheSettingsResizeBound) {
+      return;
+    }
+
+    window.__betterXiaoheiheSettingsResizeBound = true;
+    window.addEventListener("resize", repositionSettingsPanelIfOpen);
+  }
+
   function toggleSettingsPanel(button) {
     const panel = ensureSettingsPanel();
     const isOpening = panel.hidden;
@@ -3493,6 +4538,7 @@
       renderSettingsPanel();
       positionSettingsPanel(panel, button);
       panel.querySelector(".better-settings__input")?.focus();
+      bindSettingsPanelResizeSync();
     }
   }
 
@@ -3568,12 +4614,14 @@
       const topLevelContentEl = topLevelItem.querySelector('.comment-item__content');
       const topLevelUsername = topLevelUsernameEl?.textContent?.trim() || '';
       const topLevelContentText = topLevelContentEl?.textContent?.trim() || '';
+      const topLevelUserLevel = getLevelFromElement(topLevelItem);
       
       // A comment is considered "CY" if its content has the 'cy' class or the username contains 'cy'
       const isTopLevelCy = topLevelContentEl?.classList.contains('cy') || topLevelUsername.toLowerCase().includes('cy');
       const isTopLevelBlocked = isBlockedByKeyword({ text: topLevelContentText, user: { username: topLevelUsername } });
+      const isTopLevelBlockedByLevel = shouldHideByLevel(topLevelUserLevel, BLOCKED_KEYWORD_SCOPES.COMMENT);
 
-      if ((hideCyComments && isTopLevelCy) || isTopLevelBlocked) {
+      if ((hideCyComments && isTopLevelCy) || isTopLevelBlocked || isTopLevelBlockedByLevel) {
         topLevelItem.style.display = 'none';
         hiddenCount++; // Count the hidden top-level comment
       } else {
@@ -3583,11 +4631,13 @@
           const replyContentEl = replyItem.querySelector('.children-item__comment-content');
           const replyUsername = replyUsernameEl?.textContent?.trim() || '';
           const replyContentText = replyContentEl?.textContent?.trim() || '';
+          const replyUserLevel = getLevelFromElement(replyItem);
 
           const isReplyCy = replyContentEl?.classList.contains('cy') || replyUsername.toLowerCase().includes('cy');
           const isReplyBlocked = isBlockedByKeyword({ text: replyContentText, user: { username: replyUsername } });
+          const isReplyBlockedByLevel = shouldHideByLevel(replyUserLevel, BLOCKED_KEYWORD_SCOPES.COMMENT);
 
-          if ((hideCyComments && isReplyCy) || isReplyBlocked) {
+          if ((hideCyComments && isReplyCy) || isReplyBlocked || isReplyBlockedByLevel) {
             replyItem.style.display = 'none';
             hiddenCount++; // Count each hidden reply
           }
@@ -3624,6 +4674,9 @@
     if (!isLinkPage()) {
       return;
     }
+
+    ensureLinkPageCommentUserLevels();
+    moveLinkPageEmptyStateIntoCommentPanel();
 
     const mountPoint = document.querySelector('.link-comment .hb-cpt__pagination-inner');
     if (!mountPoint) {
@@ -3667,13 +4720,26 @@
     updateLinkPageFilterControls();
   }
 
+  function refreshAllKeywordFilters() {
+    refreshFeedItemFilters();
+    refreshAllCommentFilters();
+  }
+
+  function scheduleKeywordFiltersRefresh() {
+    refreshAllKeywordFilters();
+    window.requestAnimationFrame(refreshAllKeywordFilters);
+    window.setTimeout(refreshAllKeywordFilters, 120);
+  }
+
   function handlePage() {
     if (!isEnhancedPage()) {
       document.documentElement.classList.remove(HOME_LAYOUT_CLASS);
+      document.documentElement.classList.remove(LINK_DETAIL_LAYOUT_CLASS);
       restoreLeftMenu();
       removeHotSearchSidebar();
       removeFavoriteEntry();
       removeSettingsEntry();
+      closeTopicBlockMenu();
       return;
     }
 
@@ -3682,6 +4748,7 @@
     ensureSettingsEntry();
 
     document.documentElement.classList.add(HOME_LAYOUT_CLASS);
+    document.documentElement.classList.toggle(LINK_DETAIL_LAYOUT_CLASS, isLinkPage());
     moveLeftMenuToTop();
     moveSearchHotListToLeftSidebar();
     removeRightContent();
@@ -3740,6 +4807,9 @@
       if (event.key === BLOCKED_KEYWORDS_STORAGE_KEY) {
         syncBlockedKeywordsState();
       }
+      if (event.key === LEVEL_FILTERS_STORAGE_KEY) {
+        syncLevelFiltersState();
+      }
     });
   }
 
@@ -3747,6 +4817,7 @@
     installApiParamCapture();
     captureExistingApiEntries();
     bindFeedAwardCapture();
+    bindTopicBlockContextMenu();
     installLocalSettingsStateSync();
     scheduleHandlePage();
     observePage();

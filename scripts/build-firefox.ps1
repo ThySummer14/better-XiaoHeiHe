@@ -73,6 +73,7 @@ try {
     Write-BuildLog "Copying extension files..."
     Copy-Item -LiteralPath (Join-Path $RootDir "src") -Destination $TempPackageDir -Recurse
     Copy-Item -LiteralPath (Join-Path $RootDir "assets") -Destination $TempPackageDir -Recurse
+    Copy-Item -LiteralPath (Join-Path $RootDir "_locales") -Destination $TempPackageDir -Recurse
     Copy-Item -LiteralPath (Join-Path $RootDir "manifest-firefox.json") -Destination (Join-Path $TempPackageDir "manifest.json")
 
     # 4. Read version and generate output filename
